@@ -7,7 +7,7 @@ APP_NAME = "AIK3"
 APP_TITLE = "ai ك3 — المساعد الذكي والمكتبة"
 COPYRIGHT_OWNER = "ناصر مشيخي"
 COPYRIGHT = "© 2026 ناصر مشيخي — جميع الحقوق محفوظة"
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 
 IS_WINDOWS = sys.platform.startswith("win")
 

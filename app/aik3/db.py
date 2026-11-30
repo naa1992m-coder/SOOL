@@ -120,6 +120,10 @@ def init() -> None:
             c.executescript(FTS_SCHEMA)
         except sqlite3.OperationalError:
             _fts_ok = False
+        # migrations
+        cols = {r[1] for r in c.execute("PRAGMA table_info(templates)")}
+        if "doc_type" not in cols:
+            c.execute("ALTER TABLE templates ADD COLUMN doc_type TEXT NOT NULL DEFAULT 'letter'")
         c.commit()
         from .seed import seed_defaults
         seed_defaults()
@@ -407,14 +411,14 @@ def get_template(tid: int) -> dict | None:
 
 
 def save_template(name: str, category: str, description: str, body: str, fields: list, tid: int | None = None,
-                  builtin: int = 0) -> int:
+                  builtin: int = 0, doc_type: str = "letter") -> int:
     c = conn()
     if tid:
-        c.execute("UPDATE templates SET name=?,category=?,description=?,body=?,fields=? WHERE id=?",
-                  (name, category, description, body, json.dumps(fields, ensure_ascii=False), tid))
+        c.execute("UPDATE templates SET name=?,category=?,description=?,body=?,fields=?,doc_type=? WHERE id=?",
+                  (name, category, description, body, json.dumps(fields, ensure_ascii=False), doc_type, tid))
     else:
-        tid = c.execute("INSERT INTO templates(name,category,description,body,fields,builtin,created) VALUES(?,?,?,?,?,?,?)",
-                        (name, category, description, body, json.dumps(fields, ensure_ascii=False), builtin, now())).lastrowid
+        tid = c.execute("INSERT INTO templates(name,category,description,body,fields,builtin,created,doc_type) VALUES(?,?,?,?,?,?,?,?)",
+                        (name, category, description, body, json.dumps(fields, ensure_ascii=False), builtin, now(), doc_type)).lastrowid
     c.commit()
     return tid
 

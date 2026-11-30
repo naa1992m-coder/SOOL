@@ -760,9 +760,12 @@ def api_letter_draft(h):
     h.sse_start()
     h.sse("meta", {"examples": len(examples), "instruction": data})
     try:
+        full = []
         for piece in llm.stream(msgs, max_tokens=1800):
+            full.append(piece)
             h.sse("token", {"t": piece})
-        h.sse("done", {})
+        military = t.get("category") == "military" or db.get_setting("correspondence_style") == "military"
+        h.sse("done", {"text": assistant.clean_draft("".join(full), t.get("doc_type") or "letter", military)})
     except Exception as e:
         h.sse("error", {"error": str(e)})
 
@@ -788,9 +791,15 @@ def api_letter_save(h):
     iid = db.add_item(kind="letter", title=title, content=text, source="الخطابات", category=d.get("template", ""),
                       size=len(text.encode("utf-8")))
     out = None
+    fields = d.get("fields") or {}
+    doc_type = d.get("doc_type") or "letter"
     if d.get("docx", True):
-        out = office.make_letter_docx(title, text, d.get("ref", ""), d.get("date", ""), d.get("attachments", ""),
-                                      d.get("classification", ""))
+        if doc_type == "record":
+            out = office.make_record_docx(d.get("template") or "محضر", fields, text, d.get("date", ""))
+        else:
+            out = office.make_letter_docx(title, text, d.get("ref", ""), d.get("date", ""), d.get("attachments", ""),
+                                          d.get("classification", ""), fields=fields, doc_type=doc_type,
+                                          cc=d.get("cc", ""))
         db.update_item(iid, file_path=str(out), original_path=str(out))
     if d.get("approve"):
         db.add_example("letter:" + d.get("template", "عام"), d.get("instruction", ""), text, 5)
@@ -923,6 +932,17 @@ def api_row_update(h, row_id):
 def api_row_delete(h, row_id):
     db.delete_row(int(row_id))
     return {"ok": True}
+
+
+@route("POST", r"/datasets/(\d+)/export_docx")
+def api_dataset_export_docx(h, ds_id):
+    ds = db.get_dataset(int(ds_id))
+    d = h.body_json()
+    cols = ds["columns"]
+    rows = [[r["data"].get(c, "") for c in cols] for r in ds["rows"]]
+    out = office.make_list_docx(d.get("title") or ds["name"], cols, rows, add_index=d.get("index", True))
+    remember_output(out, d.get("title") or ds["name"], "\n".join("\t".join(map(str, r)) for r in [cols] + rows))
+    return file_info(out)
 
 
 @route("POST", r"/datasets/(\d+)/export")

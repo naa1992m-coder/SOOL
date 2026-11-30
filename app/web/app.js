@@ -124,6 +124,16 @@ document.addEventListener("click", async e => {
   } catch (err) { toast(err.message, "err"); }
 });
 
+/* Hijri (Umm al-Qura) date from the browser calendar, e.g. 1448/06/09هـ */
+function hijriToday(d = new Date()) {
+  try {
+    const parts = new Intl.DateTimeFormat("ar-SA-u-ca-islamic-umalqura-nu-latn", { year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(d);
+    const g = t => (parts.find(p => p.type === t) || {}).value || "";
+    return `${g("year")}/${g("month")}/${g("day")}هـ`;
+  } catch { return ""; }
+}
+function weekdayAr(d = new Date()) { try { return new Intl.DateTimeFormat("ar-SA", { weekday: "long" }).format(d); } catch { return ""; } }
+
 /* ------------------------------------------------------------ navigation */
 const PAGES = {
   home: { t: "الرئيسية", s: "نظرة عامة واختصارات سريعة", i: "home" },
@@ -526,20 +536,30 @@ VIEWS.letters = async view => {
   function pick(t) {
     current = t; renderList();
     $("#tpl-form").innerHTML = `<div class="card" style="background:var(--panel-2)"><b>${esc(t.name)}</b>
-      <div class="grid g2 mt">${t.fields.map((f, i) => `<label class="f">${esc(f)}<input class="in" data-field="${esc(f)}"></label>`).join("")}</div>
+      ${t.doc_type && t.doc_type !== "letter" ? `<div class="small muted mt">${t.doc_type === "record" ? "محضر: تُضاف بيانات الفرد والتوقيعان تلقائيًا في ملف Word." : "يُضاف جدول بيانات الفرد تلقائيًا أعلى الخطاب."}</div>` : ""}
+      <div class="grid g2 mt">${t.fields.map((f, i) => /الواقعة|نسخة إلى|مضمون|البنود|التفاصيل|المحاور|القرارات/.test(f)
+        ? `<label class="f" style="grid-column:1/-1">${esc(f)}<textarea class="in" rows="2" data-field="${esc(f)}" style="min-height:56px"></textarea></label>`
+        : `<label class="f">${esc(f)}<input class="in" data-field="${esc(f)}"></label>`).join("")}</div>
       <label class="f mt">تفاصيل وملاحظات إضافية<textarea class="in" id="l-notes" rows="3" placeholder="اكتب أي تفاصيل تريد تضمينها"></textarea></label>
       <div class="row mt"><label class="f" style="flex:1">النبرة<select class="in" id="l-tone"><option>رسمي</option><option>رسمي ودود</option><option>حازم</option><option>مختصر جدًا</option></select></label>
       <label class="f" style="flex:1">الطول<select class="in" id="l-len"><option>متوسط</option><option>قصير</option><option>مفصل</option></select></label></div>
       <button class="btn primary mt" id="l-gen" style="width:100%;justify-content:center">${icon("bolt")} صياغة الخطاب</button></div>`;
     $("#l-gen").onclick = generate;
+    // sensible defaults: today's Hijri date, weekday and the approver from settings
+    const st = state.settings || {}, setF = (k, v) => { const el = $(`[data-field="${k}"]`); if (el && !el.value && v) el.value = v; };
+    setF("التاريخ (هجري)", hijriToday().replace("هـ", "")); setF("اليوم", weekdayAr());
+    setF("المعتمد (الرتبة)", st.signer_rank); setF("المعتمد (الاسم)", st.signer_name); setF("المعتمد (المنصب)", st.signer_title);
+    if (!$("#l-date").value && st.correspondence_style === "military") $("#l-date").value = hijriToday();
   }
+  let lastFields = {};
   async function generate() {
-    const fields = {}; $$("[data-field]").forEach(i => fields[i.dataset.field] = i.value);
+    const fields = {}; $$("[data-field]").forEach(i => fields[i.dataset.field] = i.value); lastFields = fields;
     ta.value = ""; $("#l-out").innerHTML = ""; const btn = $("#l-gen"); btn.disabled = true; btn.innerHTML = `<span class="spin"></span> يكتب…`;
     try {
       await stream("/letters/draft", { template_id: current.id, fields, notes: $("#l-notes").value, tone: $("#l-tone").value, length: $("#l-len").value }, {
         meta: m => { lastInstruction = m.instruction; $("#ex-used").textContent = m.examples ? `استعان بـ ${m.examples} مثال معتمد من أعمالك` : "لا توجد أمثلة معتمدة بعد — اعتمد الخطابات الجيدة ليتعلم أسلوبك"; },
         token: t => { ta.value += t.t; ta.scrollTop = ta.scrollHeight; },
+        done: d => { if (d && d.text) ta.value = d.text; },
       });
     } catch (e) { toast(e.message, "err"); }
     btn.disabled = false; btn.innerHTML = `${icon("bolt")} صياغة الخطاب`;
@@ -557,7 +577,7 @@ VIEWS.letters = async view => {
     if (!ta.value.trim()) return toast("لا يوجد نص", "err");
     await busy(btn, async () => {
       const title = (current ? current.name : "خطاب") + " - " + (($$("[data-field]")[1] || $$("[data-field]")[0] || {}).value || new Date().toLocaleDateString("ar-SA-u-nu-latn"));
-      const r = await POST("/letters/save", { text: ta.value, title, template: current ? current.name : "عام", ref: $("#l-ref").value, date: $("#l-date").value, attachments: $("#l-att").value, classification: $("#l-cls").value, approve, instruction: lastInstruction });
+      const r = await POST("/letters/save", { text: ta.value, title, template: current ? current.name : "عام", ref: $("#l-ref").value, date: $("#l-date").value, attachments: $("#l-att").value, classification: $("#l-cls").value, approve, instruction: lastInstruction, fields: lastFields, doc_type: current ? current.doc_type : "letter" });
       $("#l-out").innerHTML = fileCard(r.file); toast(approve ? "حُفظ واعتُمد — سيتعلم المساعد من هذا الخطاب" : "حُفظ الخطاب في المكتبة", "ok");
     });
   }
@@ -596,9 +616,11 @@ VIEWS.data = async view => {
   }
   function editDs(d = {}) {
     modal(d.id ? "تعديل الجدول" : "جدول بيانات جديد", `<label class="f">اسم الجدول<input class="in" id="d-n" value="${esc(d.name || "")}" placeholder="مثال: سجل المراجعين"></label>
+      <div class="row mt small"><span class="muted">جاهز:</span>${[["كشف أفراد", "الرتبة، الرقم، الاسم، الوحدة"], ["كشف مرشحين / متدربين", "الرتبة، الرقم، الاسم، الوحدة، الدورة"], ["كشف قضايا", "الرتبة، الاسم، الرقم العسكري، الوحدة، التخصص، السجل، نوع القضية، الملاحظة، تاريخ الإجراء، تاريخ الواقعة"]].map(([n, c]) => `<button class="chip gray" data-preset="${esc(c)}" data-pn="${esc(n)}" style="cursor:pointer;border:1px solid var(--line)">${n}</button>`).join("")}</div>
       <label class="f mt">الأعمدة (افصل بفاصلة أو سطر)<textarea class="in" id="d-c" rows="4" placeholder="الاسم، رقم الهوية، رقم الجوال، الجهة، التاريخ">${esc((d.columns || []).join("، "))}</textarea></label>
       <label class="f mt">تعليمات خاصة للإدخال (اختياري)<textarea class="in" id="d-i" rows="3" placeholder="مثال: اكتب التواريخ بصيغة yyyy/mm/dd، الجوال يبدأ بـ 05">${esc(d.instructions || "")}</textarea></label>
       <div class="row mt">${d.id ? `<button class="btn danger" id="d-del">${icon("trash")} حذف الجدول</button>` : ""}<span class="spacer"></span><button class="btn primary" id="d-ok">حفظ</button></div>`, b => {
+      $$("[data-preset]", b).forEach(x => x.onclick = () => { $("#d-c", b).value = x.dataset.preset; if (!$("#d-n", b).value) $("#d-n", b).value = x.dataset.pn; });
       $("#d-ok", b).onclick = async () => { try { const r = await POST("/datasets", { id: d.id, name: $("#d-n", b).value, columns: $("#d-c", b).value.split(/[,،\n]/), instructions: $("#d-i", b).value }); closeModal(); await loadList(); open(r.id); } catch (e) { toast(e.message, "err"); } };
       if (d.id) $("#d-del", b).onclick = async () => { if (confirm("حذف الجدول وكل سجلاته؟")) { await DEL("/datasets/" + d.id); closeModal(); ds = null; $("#ds-main").innerHTML = `<div class="empty">حُذف</div>`; loadList(); } };
     });
@@ -610,10 +632,13 @@ VIEWS.data = async view => {
   async function open(id) {
     ds = await GET("/datasets/" + id); await loadList();
     const m = $("#ds-main");
-    m.innerHTML = `<div class="row"><h3 style="margin:0">${esc(ds.name)}</h3><button class="btn sm" id="ds-edit">✎ تعديل</button><span class="spacer"></span><button class="btn sm primary" id="ds-xls">${icon("xls")} تصدير Excel</button></div>
+    m.innerHTML = `<div class="row"><h3 style="margin:0">${esc(ds.name)}</h3><button class="btn sm" id="ds-edit">✎ تعديل</button><span class="spacer"></span><button class="btn sm" id="ds-doc">${icon("word")} كشف Word</button><button class="btn sm primary" id="ds-xls">${icon("xls")} تصدير Excel</button></div>
       <div class="tabs mt"><button class="active" data-t="ex">استخراج ذكي</button><button data-t="rows">السجلات المحفوظة (${ds.rows.length})</button><button data-t="manual">إدخال يدوي</button></div><div id="ds-tab"></div>`;
     $("#ds-edit").onclick = () => editDs(ds);
     $("#ds-xls").onclick = e => busy(e.currentTarget, async () => { const f = await POST(`/datasets/${ds.id}/export`); m.append(h(fileCard(f))); });
+    $("#ds-doc").onclick = () => modal("كشف Word", `<label class="f">عنوان الكشف<input class="in" id="kd-t" value="${esc(ds.name)}"></label><label class="row small mt"><input type="checkbox" id="kd-i" checked> عمود «العدد» بالترقيم</label><p class="small muted">التوقيع أسفل الكشف يؤخذ من الإعدادات (الرتبة والاسم والمنصب).</p><div class="row end mt"><button class="btn primary" id="kd-ok">${icon("word")} إنشاء</button></div>`, b => {
+      $("#kd-ok", b).onclick = e => busy(e.currentTarget, async () => { const f = await POST(`/datasets/${ds.id}/export_docx`, { title: $("#kd-t", b).value, index: $("#kd-i", b).checked }); closeModal(); m.append(h(fileCard(f))); });
+    });
     $$(".tabs button", m).forEach(b => b.onclick = () => { $$(".tabs button", m).forEach(x => x.classList.toggle("active", x === b)); tab(b.dataset.t); });
     tab("ex");
   }
@@ -962,7 +987,11 @@ VIEWS.settings = async view => {
       <label class="f">نمط المراسلات<select class="in" data-s="correspondence_style"><option value="civil">مدني / إداري</option><option value="military">عسكري</option></select></label>
       <label class="f">رتبة الموقّع<input class="in" data-s="signer_rank" value="${esc(s.signer_rank)}" placeholder="مثال: عقيد"></label>
       <label class="f">الرقم العسكري للموقّع<input class="in" data-s="military_no" value="${esc(s.military_no)}"></label>
-      <label class="f">درجة السرية الافتراضية<select class="in" data-s="classification">${["عادي", "محدود", "سري", "سري للغاية"].map(c => `<option>${c}</option>`).join("")}</select></label></div>
+      <label class="f">درجة السرية الافتراضية<select class="in" data-s="classification">${["عادي", "محدود", "سري", "سري للغاية"].map(c => `<option>${c}</option>`).join("")}</select></label>
+      <label class="f">الأسبقية (تظهر مع السرية تحت الشعار)<select class="in" data-s="priority">${["عادي", "عاجل", "فوري"].map(c => `<option>${c}</option>`).join("")}</select></label></div>
+      <label class="f mt">ترويسة الخطابات (الجهات بالتسلسل — سطر لكل جهة)<textarea class="in" data-s="letterhead" rows="5" placeholder="المملكة العربية السعودية&#10;وزارة الدفاع&#10;رئاسة هيئة الأركان العامة&#10;...">${esc(s.letterhead || "")}</textarea></label>
+      <div class="grid g2 mt"><label class="row small"><input type="checkbox" data-s="arabic_digits" ${s.arabic_digits ? "checked" : ""}> أرقام عربية في المستندات (١٢٣)</label>
+        <label class="row small"><input type="checkbox" data-s="signer_block" ${s.signer_block !== false ? "checked" : ""}> إضافة توقيع الموقّع تلقائيًا (الرتبة/الاسم/المنصب)</label></div>
       <div class="row end mt"><button class="btn primary" id="s-save">${icon("check")} حفظ</button></div></div>
     <div class="card"><h3>${icon("image")} شعار الجهة والخلفية</h3>
       <div class="row" style="align-items:flex-start"><div id="lg-prev" style="width:120px;height:120px;border:1px dashed var(--line);border-radius:12px;display:grid;place-items:center;background:var(--panel-2)"></div>
@@ -999,6 +1028,7 @@ VIEWS.settings = async view => {
   $("[data-s=theme]").value = s.theme || "auto";
   $("[data-s=correspondence_style]").value = s.correspondence_style || "civil";
   $("[data-s=classification]").value = s.classification || "عادي";
+  $("[data-s=priority]").value = s.priority || "عادي";
   const save = btn => busy(btn, async () => {
     const d = {};
     $$("[data-s]").forEach(i => d[i.dataset.s] = i.type === "checkbox" ? i.checked : (i.type === "number" || i.type === "range" || i.dataset.s === "ctx_size") ? +i.value : i.value);

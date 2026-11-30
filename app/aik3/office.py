@@ -7,6 +7,18 @@ from pathlib import Path
 from . import config, db
 
 FONT = "Arial"
+_DIGITS = {"arabic": False}
+_AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+
+
+def _use_settings_digits():
+    _DIGITS["arabic"] = bool(db.get_setting("arabic_digits", False))
+
+
+def digits(text: str) -> str:
+    return text.translate(_AR_DIGITS) if _DIGITS["arabic"] else text
+
+
 ARABIC_RE = re.compile(r"[؀-ۿ]")
 
 
@@ -105,6 +117,8 @@ def _rtl_run(run, size=14, bold=False, color=None):
     from docx.oxml.ns import qn
     from docx.oxml import OxmlElement
     from docx.shared import Pt, RGBColor
+    if _DIGITS["arabic"] and run.text:
+        run.text = digits(run.text)
     run.font.size = Pt(size)
     run.font.bold = bold
     run.font.name = FONT
@@ -200,6 +214,7 @@ def _write_blocks(d, blocks, accent="1F4E79", base_size=14):
 
 
 def make_docx(title: str, text: str, accent: str = "1F4E79", with_title: bool = True) -> Path:
+    _use_settings_digits()
     d = _new_document()
     if with_title and title:
         _add_par(d, title, size=22, bold=True, align="center", color=accent, space_after=14)
@@ -209,68 +224,161 @@ def make_docx(title: str, text: str, accent: str = "1F4E79", with_title: bool = 
     return out
 
 
-def make_letter_docx(title: str, text: str, ref: str = "", date: str = "", attachments: str = "",
-                     classification: str = "") -> Path:
-    """Official letter with a letterhead built from the organisation settings (and emblem, if set)."""
+def _no_borders(table):
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    tblPr = table._tbl.tblPr
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        el = OxmlElement(f"w:{edge}")
+        el.set(qn("w:val"), "nil")
+        borders.append(el)
+    tblPr.append(borders)
+
+
+def _shade(cell, hex_color="BFBFBF"):
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    tcPr = cell._tc.get_or_add_tcPr()
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:color"), "auto")
+    shd.set(qn("w:fill"), hex_color)
+    tcPr.append(shd)
+
+
+def _cell_lines(cell, lines, align="center", size=12, bold=True, color=None, first_bigger=False):
+    cell.text = ""
+    for i, line in enumerate(lines):
+        p = cell.paragraphs[0] if i == 0 else cell.add_paragraph()
+        _rtl_paragraph(p, align)
+        p.paragraph_format.space_after = 0
+        _rtl_run(p.add_run(line), size=(size + 1 if (first_bigger and i == 0) else size), bold=bold, color=color)
+
+
+def _letterhead(d, s, classification, ref, date, attachments, subject=""):
+    """Right: chain of command / org; centre: emblem + «classification / priority»; left: number, date, attachments, subject."""
     from docx.shared import Cm
+    military = s.get("correspondence_style") == "military"
+    sec = d.sections[0]
+    sec.top_margin = Cm(1.0)
+    sec.header_distance = Cm(0.5)
+    header = sec.header
+    header.paragraphs[0].text = ""
+    t = header.add_table(rows=1, cols=3, width=Cm(18))
+    _rtl_table(t)
+    _no_borders(t)
+    right, mid, left = t.cell(0, 0), t.cell(0, 1), t.cell(0, 2)
+    lines = [x.strip() for x in (s.get("letterhead") or "").splitlines() if x.strip()]
+    if not lines:
+        lines = [x for x in (s.get("org_name"), s.get("org_unit")) if x] or ["[اسم الجهة]"]
+    _cell_lines(right, lines, align="center", size=11 if len(lines) > 3 else 13, bold=True,
+                color="1E3A1E" if military else "1F4E79")
+    mid.text = ""
+    logo = config.ORG_LOGO if (s.get("logo_in_letters", True) and config.ORG_LOGO.is_file()) else None
+    mp = mid.paragraphs[0]
+    _rtl_paragraph(mp, "center")
+    if logo:
+        mp.add_run().add_picture(str(logo), height=Cm(2.7))
+    cls = (classification or "عادي").strip()
+    pr = (s.get("priority") or "").strip()
+    stamp = f"{cls} / {pr}" if (military and pr) else cls
+    if stamp and (military or cls != "عادي"):
+        p2 = mid.add_paragraph()
+        _rtl_paragraph(p2, "center")
+        _rtl_run(p2.add_run(stamp), size=11, bold=True, color="B00020" if cls not in ("عادي", "") else "333333")
+    left_lines = [f"الرقم: {ref or '..........'}", f"التاريخ: {date}", f"المرفقات: {attachments or '—'}"]
+    _cell_lines(left, left_lines, align="right", size=11, bold=True, color="333333")
+    if subject:
+        p3 = left.add_paragraph()
+        _rtl_paragraph(p3, "right")
+        p3.paragraph_format.space_before = Cm(0.3)
+        _rtl_run(p3.add_run("الموضوع: " + subject), size=11.5, bold=True)
+    line = header.add_paragraph()
+    _rtl_paragraph(line, "center")
+    _rtl_run(line.add_run("_" * 80), size=8, color="1E3A1E" if military else "1F4E79")
+
+
+def _signature_block(d, rank, name, title, side="left"):
+    """Rank / name / position, centred inside the left (or right) half of the page."""
+    from docx.shared import Cm
+    lines = [x for x in (rank, name, title) if (x or "").strip()]
+    if not lines:
+        return
+    d.add_paragraph()
+    t = d.add_table(rows=1, cols=2)
+    _rtl_table(t)
+    _no_borders(t)
+    cell = t.cell(0, 1 if side == "left" else 0)
+    _cell_lines(cell, lines, align="center", size=13, bold=True)
+    for c in t.columns:
+        for cc in c.cells:
+            cc.width = Cm(9)
+
+
+def _person_table(d, fields):
+    cols = [("الرتبة", "الرتبة"), ("الرقم", "الرقم"), ("التخصص", "التخصص"), ("الاسم", "الاسم"), ("الوحدة", "الوحدة")]
+    cols = [c for c in cols if str(fields.get(c[1], "")).strip()]
+    if not cols:
+        return
+    t = d.add_table(rows=2, cols=len(cols))
+    t.style = "Table Grid"
+    _rtl_table(t)
+    for j, (label, key) in enumerate(cols):
+        _shade(t.cell(0, j), "D9D9D9")
+        _cell_lines(t.cell(0, j), [label], size=12)
+        _cell_lines(t.cell(1, j), [str(fields.get(key, ""))], size=12, bold=False)
+    nid = str(fields.get("الهوية الوطنية", "")).strip()
+    if nid:
+        r = t.add_row()
+        a = r.cells[0]
+        _shade(a, "D9D9D9")
+        _cell_lines(a, ["الهوية الوطنية"], size=12)
+        b = r.cells[1].merge(r.cells[len(cols) - 1]) if len(cols) > 2 else r.cells[1]
+        _cell_lines(b, [nid], size=13, bold=True)
+    d.add_paragraph()
+
+
+def make_letter_docx(title: str, text: str, ref: str = "", date: str = "", attachments: str = "",
+                     classification: str = "", fields: dict | None = None, doc_type: str = "letter", cc: str = "") -> Path:
+    """Official letter: letterhead (with emblem), optional person table, body, signature and «نسخة إلى»."""
+    _use_settings_digits()
     s = db.all_settings()
+    fields = fields or {}
     military = s.get("correspondence_style") == "military"
     classification = (classification or s.get("classification") or "").strip()
     d = _new_document(margins_cm=2.0)
-    sec = d.sections[0]
-    sec.top_margin = Cm(1.2)
-    sec.header_distance = Cm(0.6)
-    header = sec.header
-    hp = header.paragraphs[0]
-    hp.text = ""
-    if classification and classification != "عادي":
-        _rtl_paragraph(hp, "center")
-        _rtl_run(hp.add_run(classification), size=13, bold=True, color="B00020")
-    logo = config.ORG_LOGO if (s.get("logo_in_letters", True) and config.ORG_LOGO.is_file()) else None
-    # letterhead: right = organisation, centre = emblem, left = number / date / attachments
-    t = header.add_table(rows=1, cols=3, width=Cm(17))
-    _rtl_table(t)
-    right, mid, left = t.cell(0, 0), t.cell(0, 1), t.cell(0, 2)
-    head_lines = [x for x in (s.get("org_name"), s.get("org_unit")) if x] or ["[اسم الجهة]"]
-    right.text = ""
-    for i, line in enumerate(head_lines):
-        p = right.paragraphs[0] if i == 0 else right.add_paragraph()
-        _rtl_paragraph(p, "right")
-        _rtl_run(p.add_run(line), size=14 if i == 0 else 12, bold=True, color="1F4E79" if not military else "1E3A1E")
-    mid.text = ""
-    if logo:
-        mp = mid.paragraphs[0]
-        _rtl_paragraph(mp, "center")
-        mp.add_run().add_picture(str(logo), height=Cm(2.6))
-    left.text = ""
     today = date or datetime.date.today().strftime("%Y/%m/%d")
-    for i, line in enumerate((f"الرقم: {ref or '..........'}", f"التاريخ: {today}", f"المرفقات: {attachments or '—'}")):
-        p = left.paragraphs[0] if i == 0 else left.add_paragraph()
-        _rtl_paragraph(p, "left")
-        _rtl_run(p.add_run(line), size=11, color="444444")
-    line = header.add_paragraph()
-    _rtl_paragraph(line, "center")
-    _rtl_run(line.add_run("_" * 78), size=9, color="1F4E79")
-
-    # letters are line-oriented: keep each line, and set the signature block apart after the closing phrase
     lines = [ln.strip() for ln in text.replace("\r\n", "\n").split("\n")]
+    # the subject goes into the letterhead when the letter has one
+    subject = str(fields.get("الموضوع", "")).strip()
+    for i, ln in enumerate(lines):
+        m = re.match(r"^\**\s*(الموضوع|موضوع)\s*[:：]\s*(.+?)\**$", ln)
+        if m:
+            subject = subject or m.group(2).strip(" .*")
+            lines[i] = ""
+            break
+    _letterhead(d, s, classification, ref, today, attachments, subject)
+    if doc_type == "letter_table":
+        _person_table(d, fields)
+
     closing = re.compile(r"^(وتقبلوا|وتقبّلوا|والله يحفظكم|والله الموفق|وفقكم الله|مع خالص|ودمتم|وتفضلوا|انتهى)")
     sig_start = None
     for i, ln in enumerate(lines):
         if closing.match(ln):
             sig_start = i + 1
+    first_text = next((i for i, ln in enumerate(lines) if ln), None)
     for i, ln in enumerate(lines):
         if not ln:
             continue
         clean = re.sub(r"^\*\*(.+)\*\*$", r"\1", ln)
-        if re.match(r"^(الموضوع|موضوع)\s*[:：]", clean):
-            _add_par(d, clean, size=15, bold=True, align="center", space_after=10)
+        if i == first_text and re.match(r"^(سعادة|معالي|صاحب|فضيلة|إلى|الى|المكرم|حضرة)", clean):
+            _add_par(d, clean, size=15, bold=True, align="center", space_after=8)
         elif re.match(r"^(السلام عليكم|وبعد|تحية طيبة)", clean):
             _add_par(d, clean, size=14, bold=True)
         elif closing.match(clean):
             _add_par(d, clean, size=14, bold=True, align="center", space_after=14)
         elif sig_start is not None and i >= sig_start:
-            # signature block on the left, one line per row
             _add_par(d, clean, size=13, bold=True, align="left", space_after=2)
         elif clean.startswith("|"):
             j = i
@@ -281,7 +389,20 @@ def make_letter_docx(title: str, text: str, ref: str = "", date: str = "", attac
                 j += 1
             _write_blocks(d, parse_blocks("\n".join(rows)), accent="1F4E79")
         else:
-            _write_blocks(d, parse_blocks(clean), accent="1F4E79")
+            p = _add_par(d, clean, size=14, bold=military, align="justify" if len(clean) > 90 else "right")
+            p.paragraph_format.line_spacing = 1.6
+
+    signer = (s.get("signer_name") or "").strip()
+    if s.get("signer_block", True) and signer and signer not in text:
+        _signature_block(d, s.get("signer_rank", ""), signer, s.get("signer_title", ""))
+    cc = (cc or str(fields.get("نسخة إلى", ""))).strip()
+    if cc:
+        d.add_paragraph()
+        _add_par(d, "نسخة إلى:", size=12, bold=True, space_after=2)
+        for line in [x.strip(" -•") for x in re.split(r"[\n،;]+", cc) if x.strip(" -•")]:
+            _add_par(d, line, size=12, bold=True, space_after=0)
+
+    sec = d.sections[0]
     footer = sec.footer.paragraphs[0]
     _rtl_paragraph(footer, "center")
     foot = " — ".join(x for x in (s.get("org_name"), s.get("city")) if x)
@@ -290,6 +411,90 @@ def make_letter_docx(title: str, text: str, ref: str = "", date: str = "", attac
     if foot:
         _rtl_run(footer.add_run(foot), size=9, color="777777")
     out = _out_path(title or "خطاب", ".docx")
+    d.save(str(out))
+    return out
+
+
+def make_record_docx(title: str, fields: dict, body: str, date: str = "") -> Path:
+    """محضر: basmala, subject, the person's details, the record text and two signatures."""
+    from docx.shared import Cm, Pt
+    _use_settings_digits()
+    d = _new_document(margins_cm=2.2)
+    _add_par(d, "بسم الله الرحمن الرحيم", size=15, bold=True, align="center", space_after=14)
+    t = d.add_table(rows=1, cols=2)
+    _rtl_table(t)
+    _no_borders(t)
+    _cell_lines(t.cell(0, 0), ["الموضوع: " + (title or "محضر")], align="right", size=14)
+    date = date or str(fields.get("التاريخ (هجري)", "")).strip()
+    _cell_lines(t.cell(0, 1), [date + ("هـ" if date and not date.endswith("هـ") and re.search(r"14\d\d", date) else "")] if date else [""],
+                align="left", size=13)
+    d.add_paragraph()
+    for key in ("الاسم", "الرقم", "الرتبة", "الوحدة"):
+        val = str(fields.get(key, "")).strip()
+        if val:
+            p = _add_par(d, f"**{key} :** {val}", size=14, space_after=10)
+    d.add_paragraph()
+    body = re.sub(r"^\s*(الموضوع|موضوع)\s*[:：].*$", "", body.strip(), flags=re.M).strip()
+    for para in [x.strip() for x in body.split("\n") if x.strip()]:
+        p = _add_par(d, para, size=14, bold=True, align="justify")
+        p.paragraph_format.line_spacing = 1.9
+        p.paragraph_format.first_line_indent = Cm(0)
+    for _ in range(3):
+        d.add_paragraph()
+    sig = d.add_table(rows=1, cols=2)
+    _rtl_table(sig)
+    _no_borders(sig)
+    writer = [str(fields.get("كاتب المحضر (الرتبة)", "")).strip(), str(fields.get("كاتب المحضر (الاسم)", "")).strip(), "كاتب المحضر"]
+    approver = [str(fields.get("المعتمد (الرتبة)", "")).strip(), str(fields.get("المعتمد (الاسم)", "")).strip(),
+                str(fields.get("المعتمد (المنصب)", "")).strip()]
+    _cell_lines(sig.cell(0, 0), [x for x in writer if x] if writer[1] else [], align="center", size=13)
+    _cell_lines(sig.cell(0, 1), [x for x in approver if x], align="center", size=13)
+    for row in sig.rows:
+        for c in row.cells:
+            for p in c.paragraphs:
+                p.paragraph_format.space_after = Pt(8)
+    out = _out_path(title + " - " + str(fields.get("الاسم", "")).strip(), ".docx")
+    d.save(str(out))
+    return out
+
+
+def make_list_docx(title: str, columns: list[str], rows: list[list], add_index: bool = True,
+                   signer: tuple | None = None, landscape: bool | None = None) -> Path:
+    """كشف: centred title, a bordered table with grey header and a numbered first column, then the signature."""
+    from docx.enum.section import WD_ORIENT
+    from docx.shared import Cm
+    _use_settings_digits()
+    s = db.all_settings()
+    d = _new_document(margins_cm=1.6)
+    cols = (["العدد"] if add_index else []) + list(columns)
+    if landscape is None:
+        landscape = len(cols) > 6
+    if landscape:
+        sec = d.sections[0]
+        sec.orientation = WD_ORIENT.LANDSCAPE
+        sec.page_width, sec.page_height = sec.page_height, sec.page_width
+    _add_par(d, title, size=16, bold=True, align="center", space_after=12)
+    t = d.add_table(rows=1, cols=len(cols))
+    t.style = "Table Grid"
+    _rtl_table(t)
+    for j, c in enumerate(cols):
+        _shade(t.cell(0, j), "BFBFBF")
+        _cell_lines(t.cell(0, j), [c], size=12)
+    for i, r in enumerate(rows, 1):
+        cells = t.add_row().cells
+        vals = ([str(i)] if add_index else []) + [str(v) for v in r]
+        for j in range(len(cols)):
+            _cell_lines(cells[j], [vals[j] if j < len(vals) else ""], size=12, bold=True)
+    if add_index:
+        for c in t.columns[0].cells:
+            c.width = Cm(1.4)
+    rank, name, title_ = signer or (s.get("signer_rank", ""), s.get("signer_name", ""), s.get("signer_title", ""))
+    if (name or "").strip():
+        d.add_paragraph()
+        _add_par(d, rank or "", size=14, bold=True, align="center", space_after=4)
+        _add_par(d, name, size=14, bold=True, align="center", space_after=4)
+        _add_par(d, title_ or "", size=14, bold=True, align="center", space_after=4)
+    out = _out_path(title or "كشف", ".docx")
     d.save(str(out))
     return out
 

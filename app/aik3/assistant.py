@@ -140,6 +140,30 @@ def letter_messages(template: dict, fields: dict, notes: str = "", tone: str = "
     return msgs, examples, data
 
 
+_NOTE_HEAD = re.compile(r"^\s*[#>*\-]*\s*\**\s*(ملاحظات?|ملاحظة هامة|تنبيه|توضيح|ملخص|شرح|ملحوظة)\b", re.M)
+
+
+def clean_draft(text: str, doc_type: str = "letter", military: bool = False) -> str:
+    """Remove what small models like to add after the document: notes, explanations, repeated data."""
+    t = text.strip()
+    m = _NOTE_HEAD.search(t)
+    if m and m.start() > 40:
+        t = t[:m.start()].rstrip()
+    t = re.sub(r"\n[-_*]{3,}\s*$", "", t).strip()
+    if doc_type == "record":
+        # a record ends with «...لإخلاء المسؤولية.» or «...للعمل بموجبه.»
+        end = re.search(r"(المسؤولية|بموجبه|لما يلزم)[^\n]*", t)
+        if end:
+            t = t[:end.end()].rstrip()
+            if not t.endswith((".", "۔")):
+                t += "."
+    elif doc_type in ("letter", "letter_table") and military:
+        end = re.search(r"والسلام عليكم[^\n]*", t)
+        if end:
+            t = t[:end.end()].rstrip()
+    return t
+
+
 def improve_messages(text: str, instruction: str):
     sys = system_prompt("مهمتك: تعديل النص حسب تعليمات المستخدم مع الحفاظ على المعنى والصيغة الرسمية. أعد النص المعدل فقط.")
     return [{"role": "system", "content": sys},

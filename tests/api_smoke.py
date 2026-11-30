@@ -183,6 +183,19 @@ def main():
     check("military letter draft", len(r["text"]) > 80, r["text"][:200])
     s = call("POST", "/letters/save", {"text": r["text"], "title": "خطاب عسكري", "template": mil[0]["name"], "classification": "سري"})
     check("military letter docx with emblem", s.get("file") and s["file"]["name"].endswith(".docx"), s)
+    rec = next(t for t in call("GET", "/templates") if t.get("doc_type") == "record")
+    rf = {"الاسم": "خالد بن سعد", "الرقم": "123", "الرتبة": "جندي", "الوحدة": "السرية الثالثة", "اليوم": "الأحد",
+          "التاريخ (هجري)": "1448/06/09", "الواقعة / ما تم": "تبليغه بمراجعة مكتب السرية ولم يراجع",
+          "كاتب المحضر (الرتبة)": "وكيل رقيب", "كاتب المحضر (الاسم)": "فهد", "المعتمد (الرتبة)": "النقيب",
+          "المعتمد (الاسم)": "ماجد", "المعتمد (المنصب)": "قائد السرية"}
+    r = call("POST", "/letters/draft", {"template_id": rec["id"], "fields": rf})
+    done = [p for e, p in r["events"] if e == "done"]
+    body = done[0].get("text") if done else r["text"]
+    check("record draft cleaned", "المسؤولية" in body and "ملاحظ" not in body, body[:300])
+    s = call("POST", "/letters/save", {"text": body, "title": "محضر", "template": rec["name"], "fields": rf, "doc_type": "record"})
+    check("record docx", s.get("file") and s["file"]["name"].endswith(".docx"), s)
+    lst = call("POST", f"/datasets/{ds}/export_docx", {"title": "كشف المراجعين", "index": True})
+    check("list docx (kashf)", lst.get("name", "").endswith(".docx"), lst)
     call("DELETE", "/branding/logo")
     st = call("GET", "/status")
     check("copyright + logo removed", "ناصر مشيخي" in st.get("copyright", "") and st.get("org_logo") is None, st.get("copyright"))
