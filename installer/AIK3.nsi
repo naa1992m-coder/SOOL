@@ -64,10 +64,22 @@ FunctionEnd
 
 !macro RunStage STAGE_NAME
   DetailPrint "تنفيذ مرحلة: ${STAGE_NAME}"
+  Delete "$PLUGINSDIR\error.txt"
   nsExec::ExecToLog '"$PS" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Configure-Installation.ps1" -AppDirectory "$INSTDIR" -ManifestPath "$INSTDIR\manifest.json" -ManifestSha256 "${MANIFEST_SHA}" -Stage ${STAGE_NAME}'
   Pop $0
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP "تعذر إكمال التثبيت (المرحلة: ${STAGE_NAME}). راجع التفاصيل في نافذة المثبت." /SD IDOK
+    StrCpy $1 ""
+    ClearErrors
+    FileOpen $2 "$PLUGINSDIR\error.txt" r
+    ${IfNot} ${Errors}
+      FileReadUTF16LE $2 $1
+      FileClose $2
+    ${EndIf}
+    ${If} $1 == ""
+      StrCpy $1 "تعذر تشغيل سكربت التثبيت عبر PowerShell (رمز الخروج: $0). قد يكون محظورًا بسياسة الجهاز أو ببرنامج الحماية."
+    ${EndIf}
+    DetailPrint "خطأ: $1"
+    MessageBox MB_ICONSTOP "تعذر إكمال التثبيت (المرحلة: ${STAGE_NAME}).$\r$\n$\r$\n$1$\r$\n$\r$\nالسجل الكامل: $TEMP\AIK3-setup.log" /SD IDOK
     Abort
   ${EndIf}
 !macroend

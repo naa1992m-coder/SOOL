@@ -110,6 +110,11 @@ try {
 } catch {
     # the installer window shows this line and its own error dialog
     Write-AIK3Log ('ERROR: ' + $_.Exception.Message)
+    # one line, UTF-16LE without BOM, for the installer's error dialog
+    try {
+        $flat = ($_.Exception.Message -replace '\s*[\r\n]+\s*', ' — ')
+        [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'error.txt'), $flat, [Text.UnicodeEncoding]::new($false, $false))
+    } catch {}
     Write-AIK3Log ('AT: ' + $_.InvocationInfo.PositionMessage)
     exit 1
 }
