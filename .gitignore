@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+/aik3-build/
+*.gguf
+*.exe
