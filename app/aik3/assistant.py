@@ -128,7 +128,9 @@ def letter_messages(template: dict, fields: dict, notes: str = "", tone: str = "
     query = template["name"] + " " + " ".join(str(v) for v in fields.values()) + " " + notes
     examples = db.best_examples("letter:" + template["name"], query, k=2) or db.best_examples(cat, query, k=2)
     guide = template.get("body") or ""
-    sys = system_prompt("مهمتك الآن: صياغة «%s». %s\nالنبرة: %s. الطول: %s." % (template["name"], guide, tone, length))
+    sys = system_prompt("مهمتك الآن: صياغة «%s». %s\nالنبرة: %s. الطول: %s.\n"
+                        "مهم: اذكر في النص كل البيانات المعطاة كما هي (الأسماء والرتب والأرقام والتواريخ) دون حذف أو تغيير، "
+                        "ولا تخلط بين صاحب الطلب والجهة المرسل إليها." % (template["name"], guide, tone, length))
     msgs = [{"role": "system", "content": sys}]
     for ex in examples:
         msgs.append({"role": "user", "content": "اكتب «%s» بالبيانات التالية:\n%s" % (template["name"], ex["instruction"])})

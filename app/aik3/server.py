@@ -761,7 +761,7 @@ def api_letter_draft(h):
     h.sse("meta", {"examples": len(examples), "instruction": data})
     try:
         full = []
-        for piece in llm.stream(msgs, max_tokens=1800):
+        for piece in llm.stream(msgs, max_tokens=1800, temperature=0.25):
             full.append(piece)
             h.sse("token", {"t": piece})
         military = t.get("category") == "military" or db.get_setting("correspondence_style") == "military"
