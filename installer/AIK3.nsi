@@ -47,7 +47,7 @@ Var PS
 
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP /SD IDOK "يتطلب ك3 نظام Windows 10 أو 11 بنواة 64-بت."
+    MessageBox MB_ICONSTOP "يتطلب ك3 نظام Windows 10 أو 11 بنواة 64-بت." /SD IDOK
     Abort
   ${EndIf}
   SetRegView 64
@@ -67,7 +67,7 @@ FunctionEnd
   nsExec::ExecToLog '"$PS" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Configure-Installation.ps1" -AppDirectory "$INSTDIR" -ManifestPath "$INSTDIR\manifest.json" -ManifestSha256 "${MANIFEST_SHA}" -Stage ${STAGE_NAME}'
   Pop $0
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP /SD IDOK "تعذر إكمال التثبيت (المرحلة: ${STAGE_NAME}). راجع التفاصيل في نافذة المثبت."
+    MessageBox MB_ICONSTOP "تعذر إكمال التثبيت (المرحلة: ${STAGE_NAME}). راجع التفاصيل في نافذة المثبت." /SD IDOK
     Abort
   ${EndIf}
 !macroend
@@ -138,5 +138,5 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   DeleteRegKey HKLM "${UNINSTKEY}"
   DeleteRegKey HKLM "Software\AIK3"
-  MessageBox MB_ICONINFORMATION /SD IDOK "أُزيل ك3. بياناتك ومكتبتك محفوظة في مجلد AppData\Local\AIK3 ولم تُحذف."
+  MessageBox MB_ICONINFORMATION "أُزيل ك3. بياناتك ومكتبتك محفوظة في مجلد AppData\Local\AIK3 ولم تُحذف." /SD IDOK
 SectionEnd
