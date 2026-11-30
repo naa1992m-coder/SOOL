@@ -4,6 +4,11 @@ param([Parameter(Mandatory=$true)][string]$AppDirectory,
       [string]$ManifestSha256,
       [ValidateSet('preflight','configure','uninstall')][string]$Stage)
 $ErrorActionPreference = 'Stop'
+# When launched from PowerShell 7 the inherited PSModulePath hides Windows PowerShell 5.1's own modules.
+$env:PSModulePath = @(
+    (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'),
+    (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules')
+) -join ';'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $script:LogFile = Join-Path ([IO.Path]::GetTempPath()) 'AIK3-setup.log'
 function Write-AIK3Log([string]$Message) {

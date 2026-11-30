@@ -1,6 +1,16 @@
+function Get-AIK3Sha256 {
+    param([string]$Path)
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-','') }
+        finally { $sha.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
 function Read-AIK3Manifest {
     param([string]$Path,[string]$ExpectedHash)
-    if ($ExpectedHash -notmatch '\A[0-9a-fA-F]{64}\z' -or (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ine $ExpectedHash) {
+    if ($ExpectedHash -notmatch '\A[0-9a-fA-F]{64}\z' -or (Get-AIK3Sha256 $Path) -ine $ExpectedHash) {
         throw 'فشل التحقق من ملف وصف حزمة التطبيق.'
     }
     $manifest = [IO.File]::ReadAllText($Path) | ConvertFrom-Json
@@ -92,7 +102,7 @@ function Test-AIK3InstalledFiles {
         Assert-AIK3PlainPath $path
         if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or
             (Get-Item -LiteralPath $path -Force).Length -ne $file.size -or
-            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $file.sha256) {
+            (Get-AIK3Sha256 $path) -ine $file.sha256) {
             throw ('ملف تثبيت ناقص أو مختلف: ' + $file.path)
         }
     }
