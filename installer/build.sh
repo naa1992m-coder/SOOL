@@ -58,7 +58,7 @@ for d in "$ENGINE"/*.dll $MINGW_DLLS; do [ -e "$d" ] && cp "$d" "$STAGE/runtime/
 echo "== App"
 cp -r "$ROOT/app" "$STAGE/app"
 find "$STAGE/app" -name '__pycache__' -type d -prune -exec rm -r -- {} +
-python3 "$HERE/make_icon.py" "$STAGE/app/web" >/dev/null
+# logo.png / aik3.ico are committed in app/web (regenerate with installer/make_icon.py app/web)
 cp "$ROOT/README.md" "$STAGE/README.md" 2>/dev/null || true
 cp "$HERE/THIRD_PARTY.txt" "$STAGE/THIRD_PARTY.txt"
 

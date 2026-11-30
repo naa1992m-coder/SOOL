@@ -1,3 +1,5 @@
+ك3 (AIK3) — © 2026 ناصر مشيخي — جميع الحقوق محفوظة.
+
 AIK3 bundles the following third-party components:
 
 - Python 3.12 (PSF License) — https://www.python.org

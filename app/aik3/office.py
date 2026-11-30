@@ -62,7 +62,8 @@ def parse_blocks(text: str) -> list[tuple]:
         elif re.match(r"^([-*•▪]|\d+[.)]|[٠-٩]+[.)])\s+", s):
             flush()
             ordered = bool(re.match(r"^(\d+|[٠-٩]+)[.)]", s))
-            blocks.append(("li", re.sub(r"^([-*•▪]|\d+[.)]|[٠-٩]+[.)])\s+", "", s), ordered))
+            # keep the number of ordered items so documents show "1." "2." as written
+            blocks.append(("li", s if ordered else re.sub(r"^[-*•▪]\s+", "", s), ordered))
         elif re.fullmatch(r"-{3,}|_{3,}|\*{3,}", s):
             flush()
             blocks.append(("hr",))
@@ -94,8 +95,10 @@ def _rtl_paragraph(p, align="right"):
         bidi = OxmlElement("w:bidi")
         bidi.set(qn("w:val"), "1")
         pPr.insert(0, bidi)
-    p.alignment = {"right": WD_ALIGN_PARAGRAPH.RIGHT, "center": WD_ALIGN_PARAGRAPH.CENTER,
-                   "left": WD_ALIGN_PARAGRAPH.LEFT, "justify": WD_ALIGN_PARAGRAPH.JUSTIFY}[align]
+    # In a bidi (RTL) paragraph Word and LibreOffice read jc=left/right as start/end,
+    # so a visually right-aligned Arabic line needs LEFT and a visually left-aligned one RIGHT.
+    p.alignment = {"right": WD_ALIGN_PARAGRAPH.LEFT, "center": WD_ALIGN_PARAGRAPH.CENTER,
+                   "left": WD_ALIGN_PARAGRAPH.RIGHT, "justify": WD_ALIGN_PARAGRAPH.JUSTIFY}[align]
 
 
 def _rtl_run(run, size=14, bold=False, color=None):
@@ -206,26 +209,39 @@ def make_docx(title: str, text: str, accent: str = "1F4E79", with_title: bool = 
     return out
 
 
-def make_letter_docx(title: str, text: str, ref: str = "", date: str = "", attachments: str = "") -> Path:
-    """Official letter with a letterhead built from the organisation settings."""
+def make_letter_docx(title: str, text: str, ref: str = "", date: str = "", attachments: str = "",
+                     classification: str = "") -> Path:
+    """Official letter with a letterhead built from the organisation settings (and emblem, if set)."""
     from docx.shared import Cm
     s = db.all_settings()
+    military = s.get("correspondence_style") == "military"
+    classification = (classification or s.get("classification") or "").strip()
     d = _new_document(margins_cm=2.0)
     sec = d.sections[0]
-    sec.top_margin = Cm(1.4)
+    sec.top_margin = Cm(1.2)
+    sec.header_distance = Cm(0.6)
     header = sec.header
     hp = header.paragraphs[0]
     hp.text = ""
-    # letterhead: two-column table (right: org, left: ref/date)
-    t = header.add_table(rows=1, cols=2, width=Cm(17))
+    if classification and classification != "عادي":
+        _rtl_paragraph(hp, "center")
+        _rtl_run(hp.add_run(classification), size=13, bold=True, color="B00020")
+    logo = config.ORG_LOGO if (s.get("logo_in_letters", True) and config.ORG_LOGO.is_file()) else None
+    # letterhead: right = organisation, centre = emblem, left = number / date / attachments
+    t = header.add_table(rows=1, cols=3, width=Cm(17))
     _rtl_table(t)
-    right, left = t.cell(0, 0), t.cell(0, 1)
-    lines_r = [x for x in (s.get("org_name"), s.get("org_unit")) if x] or ["[اسم الجهة]"]
+    right, mid, left = t.cell(0, 0), t.cell(0, 1), t.cell(0, 2)
+    head_lines = [x for x in (s.get("org_name"), s.get("org_unit")) if x] or ["[اسم الجهة]"]
     right.text = ""
-    for i, line in enumerate(lines_r):
+    for i, line in enumerate(head_lines):
         p = right.paragraphs[0] if i == 0 else right.add_paragraph()
         _rtl_paragraph(p, "right")
-        _rtl_run(p.add_run(line), size=14 if i == 0 else 12, bold=i == 0, color="1F4E79")
+        _rtl_run(p.add_run(line), size=14 if i == 0 else 12, bold=True, color="1F4E79" if not military else "1E3A1E")
+    mid.text = ""
+    if logo:
+        mp = mid.paragraphs[0]
+        _rtl_paragraph(mp, "center")
+        mp.add_run().add_picture(str(logo), height=Cm(2.6))
     left.text = ""
     today = date or datetime.date.today().strftime("%Y/%m/%d")
     for i, line in enumerate((f"الرقم: {ref or '..........'}", f"التاريخ: {today}", f"المرفقات: {attachments or '—'}")):
@@ -236,17 +252,41 @@ def make_letter_docx(title: str, text: str, ref: str = "", date: str = "", attac
     _rtl_paragraph(line, "center")
     _rtl_run(line.add_run("_" * 78), size=9, color="1F4E79")
 
-    blocks = parse_blocks(text)
-    for b in blocks:
-        if b[0] == "p" and re.match(r"^(الموضوع|موضوع)\s*[:：]", b[1]):
-            _add_par(d, b[1], size=15, bold=True, align="center", space_after=10)
-        elif b[0] == "p" and re.match(r"^(السلام عليكم|وبعد|تحية طيبة)", b[1]):
-            _add_par(d, b[1], size=14, bold=True)
+    # letters are line-oriented: keep each line, and set the signature block apart after the closing phrase
+    lines = [ln.strip() for ln in text.replace("\r\n", "\n").split("\n")]
+    closing = re.compile(r"^(وتقبلوا|وتقبّلوا|والله يحفظكم|والله الموفق|وفقكم الله|مع خالص|ودمتم|وتفضلوا|انتهى)")
+    sig_start = None
+    for i, ln in enumerate(lines):
+        if closing.match(ln):
+            sig_start = i + 1
+    for i, ln in enumerate(lines):
+        if not ln:
+            continue
+        clean = re.sub(r"^\*\*(.+)\*\*$", r"\1", ln)
+        if re.match(r"^(الموضوع|موضوع)\s*[:：]", clean):
+            _add_par(d, clean, size=15, bold=True, align="center", space_after=10)
+        elif re.match(r"^(السلام عليكم|وبعد|تحية طيبة)", clean):
+            _add_par(d, clean, size=14, bold=True)
+        elif closing.match(clean):
+            _add_par(d, clean, size=14, bold=True, align="center", space_after=14)
+        elif sig_start is not None and i >= sig_start:
+            # signature block on the left, one line per row
+            _add_par(d, clean, size=13, bold=True, align="left", space_after=2)
+        elif clean.startswith("|"):
+            j = i
+            rows = []
+            while j < len(lines) and lines[j].startswith("|"):
+                rows.append(lines[j])
+                lines[j] = ""
+                j += 1
+            _write_blocks(d, parse_blocks("\n".join(rows)), accent="1F4E79")
         else:
-            _write_blocks(d, [b], accent="1F4E79")
+            _write_blocks(d, parse_blocks(clean), accent="1F4E79")
     footer = sec.footer.paragraphs[0]
     _rtl_paragraph(footer, "center")
     foot = " — ".join(x for x in (s.get("org_name"), s.get("city")) if x)
+    if classification and classification != "عادي":
+        foot = classification + ("   |   " + foot if foot else "")
     if foot:
         _rtl_run(footer.add_run(foot), size=9, color="777777")
     out = _out_path(title or "خطاب", ".docx")

@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="author" content="ناصر مشيخي">
+<link rel="icon" href="/static/aik3.png">
 <title>ك3 — المساعد الذكي</title>
 <link rel="stylesheet" href="/static/app.css">
 <script>window.AIK3 = { token: "__AIK3_TOKEN__", version: "__AIK3_VERSION__" };</script>
@@ -11,16 +13,18 @@
 <div class="app">
   <aside class="sidebar">
     <div class="brand">
-      <div class="logo">ك3</div>
+      <img class="logo-img" src="/static/logo.png" alt="ك3">
       <div>
         <div class="brand-name">ك3 الذكي</div>
         <div class="brand-sub">مكتبة · مرجع · مساعد</div>
       </div>
     </div>
+    <div class="org-brand hidden" id="org-brand"><img id="org-logo" alt=""><div id="org-name"></div></div>
     <nav id="nav"></nav>
     <div class="engine" id="engine-pill" title="حالة النموذج">
       <span class="dot"></span><span class="engine-text">جارٍ التحميل…</span>
     </div>
+    <div class="copyright">© 2026 ناصر مشيخي<br>جميع الحقوق محفوظة</div>
   </aside>
   <main class="main">
     <header class="topbar">
@@ -31,6 +35,7 @@
       </div>
       <button class="icon-btn" id="theme-btn" title="الوضع الليلي"><svg class="ic"><use href="#i-moon"/></svg></button>
     </header>
+    <div class="watermark hidden" id="watermark"></div>
     <section id="view" class="view"></section>
   </main>
 </div>

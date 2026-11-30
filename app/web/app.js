@@ -171,6 +171,20 @@ $("#engine-pill").addEventListener("click", () => go("settings"));
 setInterval(refreshStatus, 3000);
 setInterval(() => POST("/ping").catch(() => {}), 5000);
 
+/* ------------------------------------------------------------ branding (org emblem, watermark) */
+function applyBranding() {
+  const st = state.status || {}, s = state.settings || {}, logo = st.org_logo;
+  const ob = $("#org-brand"), wm = $("#watermark");
+  if (logo) { $("#org-logo").src = logo.url; $("#org-name").textContent = s.org_name || ""; ob.classList.remove("hidden"); }
+  else ob.classList.add("hidden");
+  const src = logo ? logo.url : "/static/logo.png";
+  if (s.show_watermark !== false) {
+    wm.style.backgroundImage = `url("${src}")`;
+    wm.style.opacity = String(Math.min(0.3, Math.max(0.02, +(s.watermark_opacity ?? 0.06))));
+    wm.classList.remove("hidden");
+  } else wm.classList.add("hidden");
+}
+
 /* ------------------------------------------------------------ theme & search */
 function applyTheme(t) { if (t === "auto" || !t) document.documentElement.removeAttribute("data-theme"); else document.documentElement.dataset.theme = t; }
 $("#theme-btn").addEventListener("click", async () => {
@@ -488,6 +502,7 @@ VIEWS.import = async view => {
 VIEWS.letters = async view => {
   view.append(h(`<div class="split">
     <div class="card"><div class="row"><h3 style="margin:0">${icon("letter")} القوالب</h3><span class="spacer"></span><button class="btn sm" id="tpl-new">${icon("plus")} قالب جديد</button></div>
+      <div class="row mt" id="tpl-cat">${[["military", "الصياغات العسكرية"], ["civil", "المدنية والإدارية"], ["", "الكل"]].map(([k, l]) => `<button class="chip gray" data-c="${k}" style="cursor:pointer;border:1px solid var(--line)">${l}</button>`).join("")}</div>
       <div id="tpl-form" class="mt"></div>
       <div class="small muted mt">اختر قالبًا:</div>
       <div class="list mt" id="tpl-list" style="max-height:330px;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:4px"></div></div>
@@ -495,13 +510,16 @@ VIEWS.letters = async view => {
       <textarea class="in editor mt" id="letter-text" placeholder="ستظهر هنا صياغة الخطاب، ويمكنك تعديلها مباشرة."></textarea>
       <div class="row mt"><input class="in" id="imp-in" placeholder="تعديل بتعليمات: مثال «اجعله أكثر رسمية وأضف شكرًا في الختام»" style="flex:1"><button class="btn soft" id="imp-go">${icon("bolt")} عدّل</button></div>
       <div class="row mt">${["أكثر رسمية", "أقصر وأوضح", "تدقيق لغوي وإملائي", "أضف صيغة ختام مناسبة"].map(s => `<button class="chip gray" data-imp="${s}" style="cursor:pointer;border:1px solid var(--line)">${s}</button>`).join("")}</div>
-      <div class="grid g3 mt"><label class="f">رقم الخطاب<input class="in" id="l-ref"></label><label class="f">التاريخ<input class="in" id="l-date" placeholder="تلقائي"></label><label class="f">المرفقات<input class="in" id="l-att"></label></div>
+      <div class="grid g4 mt"><label class="f">رقم الخطاب<input class="in" id="l-ref"></label><label class="f">التاريخ<input class="in" id="l-date" placeholder="تلقائي"></label><label class="f">المرفقات<input class="in" id="l-att"></label>
+        <label class="f">درجة السرية<select class="in" id="l-cls">${["عادي", "محدود", "سري", "سري للغاية"].map(c => `<option>${c}</option>`).join("")}</select></label></div>
       <div class="row mt"><button class="btn primary" id="l-save">${icon("word")} حفظ Word بترويسة رسمية</button><button class="btn" id="l-approve">${icon("star")} حفظ واعتماد كمثال</button><button class="btn" id="l-copy">${icon("copy")} نسخ</button></div>
       <div id="l-out" class="mt"></div></div></div>`));
   let templates = await GET("/templates"), current = null, lastInstruction = "";
   const ta = $("#letter-text");
   function renderList() {
-    $("#tpl-list").innerHTML = templates.map(t => `<div class="li ${current && current.id === t.id ? "active" : ""}" data-id="${t.id}"><div style="flex:1;min-width:0"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.description)}</div></div>${t.builtin ? "" : `<button class="icon-btn" data-edit style="width:30px;height:30px">✎</button>`}</div>`).join("");
+    const shown = templates.filter(t => !catFilter || (catFilter === "military" ? t.category === "military" : t.category !== "military"));
+    $$("#tpl-cat .chip").forEach(c => c.classList.toggle("gray", c.dataset.c !== catFilter));
+    $("#tpl-list").innerHTML = shown.map(t => `<div class="li ${current && current.id === t.id ? "active" : ""}" data-id="${t.id}"><div style="flex:1;min-width:0"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.description)}</div></div>${t.builtin ? "" : `<button class="icon-btn" data-edit style="width:30px;height:30px">✎</button>`}</div>`).join("");
     $$("#tpl-list .li").forEach(el => el.onclick = e => { const t = templates.find(x => x.id === +el.dataset.id); if (e.target.closest("[data-edit]")) return editTpl(t); pick(t); });
   }
   function pick(t) {
@@ -538,7 +556,7 @@ VIEWS.letters = async view => {
     if (!ta.value.trim()) return toast("لا يوجد نص", "err");
     await busy(btn, async () => {
       const title = (current ? current.name : "خطاب") + " - " + (($$("[data-field]")[1] || $$("[data-field]")[0] || {}).value || new Date().toLocaleDateString("ar-SA-u-nu-latn"));
-      const r = await POST("/letters/save", { text: ta.value, title, template: current ? current.name : "عام", ref: $("#l-ref").value, date: $("#l-date").value, attachments: $("#l-att").value, approve, instruction: lastInstruction });
+      const r = await POST("/letters/save", { text: ta.value, title, template: current ? current.name : "عام", ref: $("#l-ref").value, date: $("#l-date").value, attachments: $("#l-att").value, classification: $("#l-cls").value, approve, instruction: lastInstruction });
       $("#l-out").innerHTML = fileCard(r.file); toast(approve ? "حُفظ واعتُمد — سيتعلم المساعد من هذا الخطاب" : "حُفظ الخطاب في المكتبة", "ok");
     });
   }
@@ -548,7 +566,7 @@ VIEWS.letters = async view => {
   function editTpl(t = {}) {
     modal(t.id ? "تعديل قالب" : "قالب جديد", `<label class="f">اسم القالب<input class="in" id="t-n" value="${esc(t.name || "")}"></label>
       <label class="f mt">الوصف<input class="in" id="t-d" value="${esc(t.description || "")}"></label>
-      <label class="f mt">الفئة<select class="in" id="t-c">${["letter", "transaction", "circular", "memo", "minutes", "email"].map(c => `<option ${t.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></label>
+      <label class="f mt">الفئة<select class="in" id="t-c">${["letter", "military", "transaction", "circular", "memo", "minutes", "email"].map(c => `<option ${t.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></label>
       <label class="f mt">تعليمات الصياغة (البنية والعبارات المطلوبة)<textarea class="in" id="t-b" rows="5">${esc(t.body || "")}</textarea></label>
       <label class="f mt">الحقول (حقل في كل سطر)<textarea class="in" id="t-f" rows="5">${esc((t.fields || []).join("\n"))}</textarea></label>
       <div class="row mt">${t.id ? `<button class="btn danger" id="t-del">${icon("trash")} حذف</button>` : ""}<span class="spacer"></span><button class="btn primary" id="t-ok">حفظ</button></div>`, b => {
@@ -557,7 +575,10 @@ VIEWS.letters = async view => {
     });
   }
   $("#tpl-new").onclick = () => editTpl();
-  renderList(); pick(templates[0]);
+  let catFilter = (state.settings || {}).correspondence_style === "military" ? "military" : "";
+  $$("#tpl-cat .chip").forEach(c => c.onclick = () => { catFilter = c.dataset.c; renderList(); const first = templates.find(t => !catFilter || (catFilter === "military" ? t.category === "military" : t.category !== "military")); if (first) pick(first); });
+  $("#l-cls").value = (state.settings || {}).classification || "عادي";
+  renderList(); pick(templates.find(t => catFilter !== "military" || t.category === "military") || templates[0]);
 };
 
 /* ------------------------------------------------------------ data entry */
@@ -822,8 +843,20 @@ VIEWS.settings = async view => {
     <div class="card"><h3>${icon("letter")} بيانات الجهة (تظهر في الخطابات والترويسة)</h3>
       <div class="grid g2"><label class="f">اسم الجهة<input class="in" data-s="org_name" value="${esc(s.org_name)}"></label><label class="f">الإدارة / القسم<input class="in" data-s="org_unit" value="${esc(s.org_unit)}"></label>
       <label class="f">اسم الموقّع<input class="in" data-s="signer_name" value="${esc(s.signer_name)}"></label><label class="f">منصب الموقّع<input class="in" data-s="signer_title" value="${esc(s.signer_title)}"></label>
-      <label class="f">المدينة<input class="in" data-s="city" value="${esc(s.city)}"></label></div>
+      <label class="f">المدينة<input class="in" data-s="city" value="${esc(s.city)}"></label>
+      <label class="f">نمط المراسلات<select class="in" data-s="correspondence_style"><option value="civil">مدني / إداري</option><option value="military">عسكري</option></select></label>
+      <label class="f">رتبة الموقّع<input class="in" data-s="signer_rank" value="${esc(s.signer_rank)}" placeholder="مثال: عقيد"></label>
+      <label class="f">الرقم العسكري للموقّع<input class="in" data-s="military_no" value="${esc(s.military_no)}"></label>
+      <label class="f">درجة السرية الافتراضية<select class="in" data-s="classification">${["عادي", "محدود", "سري", "سري للغاية"].map(c => `<option>${c}</option>`).join("")}</select></label></div>
       <div class="row end mt"><button class="btn primary" id="s-save">${icon("check")} حفظ</button></div></div>
+    <div class="card"><h3>${icon("image")} شعار الجهة والخلفية</h3>
+      <div class="row" style="align-items:flex-start"><div id="lg-prev" style="width:120px;height:120px;border:1px dashed var(--line);border-radius:12px;display:grid;place-items:center;background:var(--panel-2)"></div>
+        <div style="flex:1"><p class="small muted" style="margin-top:0">ارفع شعار جهتك (PNG بخلفية شفافة يفضّل). يُحفظ على هذا الجهاز فقط، ويظهر في الشريط الجانبي وخلفية الواجهة وترويسة الخطابات والشهادات.</p>
+        <div class="row"><input type="file" id="lg-file" accept="image/png,image/jpeg,image/webp" hidden><button class="btn primary" id="lg-up">${icon("import")} رفع شعار الجهة</button><button class="btn danger" id="lg-del">${icon("trash")} إزالة</button></div></div></div>
+      <div class="grid g2 mt"><label class="row small"><input type="checkbox" data-s="show_watermark" ${s.show_watermark !== false ? "checked" : ""}> إظهار الشعار كخلفية للواجهة</label>
+        <label class="row small"><input type="checkbox" data-s="logo_in_letters" ${s.logo_in_letters !== false ? "checked" : ""}> وضع الشعار في ترويسة الخطابات</label></div>
+      <label class="f mt">شفافية الخلفية<input type="range" min="0.02" max="0.25" step="0.01" data-s="watermark_opacity" value="${esc(s.watermark_opacity ?? 0.06)}"></label>
+      <div class="row end mt"><button class="btn primary" id="s-save4">${icon("check")} حفظ</button></div></div>
     <div class="card"><h3>${icon("bolt")} النموذج الذكي</h3>
       <div class="row"><span class="chip ${e.status === "ready" ? "" : "gray"}">${{ ready: "جاهز", starting: "يُحمَّل", stopped: "متوقف", error: "خطأ" }[e.status]}</span><b>${esc(e.model || "—")}</b><span class="spacer"></span><button class="btn sm" id="eng-restart">إعادة تشغيل</button></div>
       ${e.error ? `<div class="small mt" style="color:var(--danger)">${esc(e.error)}</div>` : ""}
@@ -842,11 +875,24 @@ VIEWS.settings = async view => {
       <div class="small">مجلد البيانات والمكتبة: <code style="direction:ltr;display:inline-block">${esc(st.data_dir)}</code></div>
       <div class="small mt">مجلد الملفات المُنشأة: <code style="direction:ltr;display:inline-block">${esc(st.output_dir)}</code></div>
       <div class="row mt"><button class="btn" id="bk">${icon("import")} إنشاء نسخة احتياطية</button></div><div id="bk-out" class="mt"></div></div>
-    <div class="card"><h3>${icon("gear")} حول التطبيق</h3><p class="small">ك3 — الإصدار ${esc(window.AIK3.version)} (نسخة تجريبية).<br>يعمل محليًا بالكامل: لا تُرسل بياناتك لأي جهة. جدار ويندوز يمنع المحرك من الاتصال بالإنترنت.</p>
+    <div class="card"><h3>${icon("gear")} حول التطبيق</h3><div class="row"><img src="/static/logo.png" style="width:56px;height:56px"><div><b>ك3 — المساعد الذكي والمكتبة</b><div class="small muted">الإصدار ${esc(window.AIK3.version)} (نسخة تجريبية)</div></div></div>
+      <p class="small"><b>${esc(st.copyright || "© 2026 ناصر مشيخي — جميع الحقوق محفوظة")}</b><br>يعمل محليًا بالكامل: لا تُرسل بياناتك لأي جهة. جدار ويندوز يمنع المحرك من الاتصال بالإنترنت.</p>
       <div class="row"><label class="f">المظهر<select class="in" data-s="theme"><option value="auto">تلقائي</option><option value="light">فاتح</option><option value="dark">داكن</option></select></label><span class="spacer"></span><button class="btn danger" id="quit">إغلاق التطبيق</button></div></div></div>`));
   $("[data-s=theme]").value = s.theme || "auto";
-  const save = btn => busy(btn, async () => { const d = {}; $$("[data-s]").forEach(i => d[i.dataset.s] = i.type === "number" ? +i.value : (i.dataset.s === "ctx_size" ? +i.value : i.value)); await POST("/settings", d); applyTheme(d.theme); toast("حُفظت الإعدادات", "ok"); refreshStatus(); });
-  $("#s-save").onclick = e => save(e.currentTarget); $("#s-save2").onclick = e => save(e.currentTarget); $("#s-save3").onclick = e => save(e.currentTarget);
+  $("[data-s=correspondence_style]").value = s.correspondence_style || "civil";
+  $("[data-s=classification]").value = s.classification || "عادي";
+  const save = btn => busy(btn, async () => {
+    const d = {};
+    $$("[data-s]").forEach(i => d[i.dataset.s] = i.type === "checkbox" ? i.checked : (i.type === "number" || i.type === "range" || i.dataset.s === "ctx_size") ? +i.value : i.value);
+    state.settings = await POST("/settings", d); applyTheme(d.theme); await refreshStatus(); applyBranding(); toast("حُفظت الإعدادات", "ok");
+  });
+  $("#s-save").onclick = e => save(e.currentTarget); $("#s-save2").onclick = e => save(e.currentTarget); $("#s-save3").onclick = e => save(e.currentTarget); $("#s-save4").onclick = e => save(e.currentTarget);
+  $("[data-s=watermark_opacity]").oninput = e => { $("#watermark").style.opacity = e.target.value; };
+  const showLogo = () => { const lg = (state.status || {}).org_logo; $("#lg-prev").innerHTML = lg ? `<img src="${esc(lg.url)}" style="max-width:110px;max-height:110px">` : `<span class="small muted">لا يوجد</span>`; };
+  showLogo();
+  $("#lg-up").onclick = () => $("#lg-file").click();
+  $("#lg-file").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { await api("POST", "/branding/logo", undefined, f); await refreshStatus(); applyBranding(); showLogo(); toast("رُفع شعار الجهة", "ok"); } catch (er) { toast(er.message, "err"); } };
+  $("#lg-del").onclick = async () => { if (!confirm("إزالة شعار الجهة؟")) return; await DEL("/branding/logo"); await refreshStatus(); applyBranding(); showLogo(); };
   $("[data-s=theme]").onchange = e => save(e.currentTarget);
   $("#eng-restart").onclick = e => busy(e.currentTarget, async () => { await POST("/engine/restart"); toast("يعاد تشغيل النموذج…"); });
   $("#bk").onclick = e => busy(e.currentTarget, async () => { $("#bk-out").innerHTML = fileCard(await POST("/backup")); });
@@ -860,5 +906,6 @@ VIEWS.settings = async view => {
   buildNav();
   try { const s = await GET("/settings"); state.settings = s; applyTheme(s.theme); } catch {}
   await refreshStatus();
+  applyBranding();
   route();
 })();

@@ -190,7 +190,42 @@ class Handler(BaseHTTPRequestHandler):
 @route("GET", "/status")
 def api_status(h):
     return {"engine": llm.status(), "stats": db.stats(), "version": config.VERSION, "windows": config.IS_WINDOWS,
-            "output_dir": str(config.OUTPUT_DIR), "data_dir": str(config.DATA_DIR), "sd": imaging.sd_available()}
+            "output_dir": str(config.OUTPUT_DIR), "data_dir": str(config.DATA_DIR), "sd": imaging.sd_available(),
+            "copyright": config.COPYRIGHT, "org_logo": _org_logo_info()}
+
+
+def _org_logo_info():
+    p = config.ORG_LOGO
+    if not p.is_file():
+        return None
+    info = file_info(p)
+    info["url"] += "&v=%d" % int(p.stat().st_mtime)
+    return info
+
+
+@route("POST", "/branding/logo")
+def api_logo_upload(h):
+    from PIL import Image, ImageOps
+    import io
+    data = h.body_bytes()
+    if not data:
+        raise ApiError("الملف فارغ.")
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            im = ImageOps.exif_transpose(im).convert("RGBA")
+            im.thumbnail((1024, 1024))
+            config.ensure_dirs()
+            im.save(config.ORG_LOGO, "PNG", optimize=True)
+    except Exception:
+        raise ApiError("تعذر قراءة الصورة. استخدم PNG أو JPG.")
+    return _org_logo_info()
+
+
+@route("DELETE", "/branding/logo")
+def api_logo_delete(h):
+    if config.ORG_LOGO.is_file():
+        config.ORG_LOGO.unlink()
+    return {"ok": True}
 
 
 @route("POST", "/ping")
@@ -674,7 +709,8 @@ def api_letter_save(h):
                       size=len(text.encode("utf-8")))
     out = None
     if d.get("docx", True):
-        out = office.make_letter_docx(title, text, d.get("ref", ""), d.get("date", ""), d.get("attachments", ""))
+        out = office.make_letter_docx(title, text, d.get("ref", ""), d.get("date", ""), d.get("attachments", ""),
+                                      d.get("classification", ""))
         db.update_item(iid, file_path=str(out), original_path=str(out))
     if d.get("approve"):
         db.add_example("letter:" + d.get("template", "عام"), d.get("instruction", ""), text, 5)

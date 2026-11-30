@@ -170,6 +170,22 @@ def main():
     check("image process", r.get("name", "").endswith(".png"), r)
     r = call("POST", "/images/pdf", {"paths": [cert["path"]], "title": "اختبار"})
     check("images -> pdf", r.get("name", "").endswith(".pdf"), r)
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGBA", (120, 120), (20, 80, 40, 255)).save(buf, "PNG")
+    lg = call("POST", "/branding/logo", raw=buf.getvalue())
+    check("org logo upload", lg.get("name") == "org_logo.png", lg)
+    mil = [t for t in call("GET", "/templates") if t["category"] == "military"]
+    check("military templates", len(mil) >= 10, len(mil))
+    call("POST", "/settings", {"correspondence_style": "military", "signer_rank": "عقيد"})
+    r = call("POST", "/letters/draft", {"template_id": mil[0]["id"], "fields": {"الجهة المرسل إليها": "قائد المنطقة", "الموضوع": "طلب صيانة مركبات"}})
+    check("military letter draft", len(r["text"]) > 80, r["text"][:200])
+    s = call("POST", "/letters/save", {"text": r["text"], "title": "خطاب عسكري", "template": mil[0]["name"], "classification": "سري"})
+    check("military letter docx with emblem", s.get("file") and s["file"]["name"].endswith(".docx"), s)
+    call("DELETE", "/branding/logo")
+    st = call("GET", "/status")
+    check("copyright + logo removed", "ناصر مشيخي" in st.get("copyright", "") and st.get("org_logo") is None, st.get("copyright"))
     b = call("POST", "/backup")
     check("backup", b.get("name", "").endswith(".zip"), b)
     st = call("GET", "/status")["stats"]

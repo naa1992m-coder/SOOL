@@ -208,9 +208,9 @@ def make_design(spec: dict, size_key: str = "square", background: str = "", logo
         text_color = "#1E2A38"
         d.rectangle((pad // 2, pad // 2, W - pad // 2, H - pad // 2), outline=c1, width=max(6, s // 90))
         d.rectangle((pad, pad, W - pad, H - pad), outline=acc, width=max(3, s // 220))
-        title_box = (pad * 2, int(H * 0.12), W - pad * 2, int(H * 0.30))
+        title_box = (pad * 2, int(H * 0.22), W - pad * 2, int(H * 0.35))
         draw_text_block(d, spec.get("title", ""), title_box, int(s * 0.11), bold=True, fill="#%02x%02x%02x" % c1)
-        draw_text_block(d, spec.get("subtitle", ""), (pad * 2, int(H * 0.33), W - pad * 2, int(H * 0.50)), int(s * 0.075), bold=True, fill="#%02x%02x%02x" % acc)
+        draw_text_block(d, spec.get("subtitle", ""), (pad * 2, int(H * 0.36), W - pad * 2, int(H * 0.50)), int(s * 0.075), bold=True, fill="#%02x%02x%02x" % acc)
         draw_text_block(d, spec.get("body", ""), (pad * 3, int(H * 0.52), W - pad * 3, int(H * 0.74)), int(s * 0.045), fill=text_color)
         draw_text_block(d, spec.get("footer", ""), (pad * 2, int(H * 0.78), W - pad * 2, int(H * 0.88)), int(s * 0.038), fill="#555555")
     elif style == "split":
@@ -237,11 +237,18 @@ def make_design(spec: dict, size_key: str = "square", background: str = "", logo
         draw_text_block(d, spec.get("subtitle", ""), (pad, int(H * 0.56), W - pad, int(H * 0.68)), int(s * 0.055), bold=True, fill=text_color)
         draw_text_block(d, spec.get("body", ""), (pad, int(H * 0.69), W - pad, int(H * 0.86)), int(s * 0.042), fill=text_color)
         draw_text_block(d, spec.get("footer", ""), (pad, int(H * 0.88), W - pad, H - pad // 2), int(s * 0.032), fill=text_color)
+    if not logo and config.ORG_LOGO.is_file() and spec.get("use_org_logo", True):
+        logo = str(config.ORG_LOGO)
     if logo and Path(logo).is_file():
         with Image.open(logo) as lg:
             lg = lg.convert("RGBA")
-            lg.thumbnail((int(s * 0.16), int(s * 0.16)))
-            img.paste(lg, (W - pad - lg.width, pad), lg)
+            target = int(s * (0.17 if style == "certificate" else 0.16))
+            k = target / max(lg.size)
+            lg = lg.resize((max(1, int(lg.width * k)), max(1, int(lg.height * k))), Image.LANCZOS)
+            if style == "certificate":
+                img.paste(lg, ((W - lg.width) // 2, int(pad * 1.2)), lg)
+            else:
+                img.paste(lg, (W - pad - lg.width, pad), lg)
     out = _out(spec.get("title") or "تصميم")
     img.save(out, optimize=True)
     return out

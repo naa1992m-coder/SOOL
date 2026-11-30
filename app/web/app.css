@@ -41,6 +41,14 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 .sidebar { background: linear-gradient(180deg, var(--sidebar), var(--sidebar-2)); color: var(--sidebar-text); display: flex; flex-direction: column; padding: 18px 14px; gap: 14px; overflow-y: auto; }
 .brand { display: flex; align-items: center; gap: 12px; padding: 4px 6px 14px; border-bottom: 1px solid rgba(255,255,255,.08); }
 .logo { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-weight: 800; font-size: 20px; color: #fff; background: linear-gradient(135deg, #2e8b9a, #1f5fa8); box-shadow: 0 4px 14px rgba(46,139,154,.4); }
+.logo-img { width: 46px; height: 46px; flex: none; filter: drop-shadow(0 4px 10px rgba(0,0,0,.25)); }
+.org-brand { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px 6px 14px; border-bottom: 1px solid rgba(255,255,255,.08); text-align: center; }
+.org-brand img { max-width: 110px; max-height: 110px; object-fit: contain; filter: drop-shadow(0 2px 8px rgba(0,0,0,.35)); }
+.org-brand div { color: #fff; font-weight: 700; font-size: 13.5px; line-height: 1.5; }
+.copyright { font-size: 11.5px; text-align: center; opacity: .65; line-height: 1.6; padding-top: 2px; }
+.main { position: relative; }
+.watermark { position: absolute; inset: 72px 0 0 0; pointer-events: none; background-repeat: no-repeat; background-position: center 55%; background-size: min(46vh, 42%); z-index: 0; }
+.view { position: relative; z-index: 1; }
 .brand-name { color: #fff; font-weight: 700; font-size: 17px; }
 .brand-sub { font-size: 12px; opacity: .7; }
 nav { display: flex; flex-direction: column; gap: 3px; flex: 1; }

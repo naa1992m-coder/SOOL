@@ -16,10 +16,19 @@ BASE_SYSTEM = (
 def org_block() -> str:
     s = db.all_settings()
     parts = []
-    for key, label in (("org_name", "الجهة"), ("org_unit", "الإدارة"), ("signer_name", "اسم الموقّع"),
-                       ("signer_title", "منصب الموقّع"), ("city", "المدينة")):
+    military = s.get("correspondence_style") == "military"
+    fields = [("org_name", "الجهة"), ("org_unit", "الوحدة" if military else "الإدارة")]
+    if military:
+        fields += [("signer_rank", "رتبة الموقّع")]
+    fields += [("signer_name", "اسم الموقّع"), ("signer_title", "منصب الموقّع")]
+    if military:
+        fields += [("military_no", "الرقم العسكري للموقّع")]
+    fields += [("city", "المدينة")]
+    for key, label in fields:
         if s.get(key):
             parts.append(f"{label}: {s[key]}")
+    if military:
+        parts.append("نمط المراسلات: عسكري (التزم بصيغ المخاطبة العسكرية والرتب والانضباط في العبارة).")
     return "\n".join(parts)
 
 

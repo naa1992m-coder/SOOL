@@ -5,6 +5,8 @@ from pathlib import Path
 
 APP_NAME = "AIK3"
 APP_TITLE = "ai ك3 — المساعد الذكي والمكتبة"
+COPYRIGHT_OWNER = "ناصر مشيخي"
+COPYRIGHT = "© 2026 ناصر مشيخي — جميع الحقوق محفوظة"
 VERSION = "0.8.0"
 
 IS_WINDOWS = sys.platform.startswith("win")
@@ -48,12 +50,14 @@ DATA_DIR = _data_dir()
 FILES_DIR = DATA_DIR / "files"          # copies of imported documents
 SCANS_DIR = DATA_DIR / "scans"
 LOG_DIR = DATA_DIR / "logs"
+BRANDING_DIR = DATA_DIR / "branding"
+ORG_LOGO = BRANDING_DIR / "org_logo.png"   # the user's own emblem; stays on this computer
 DB_PATH = DATA_DIR / "aik3.db"
 OUTPUT_DIR = _output_dir()              # generated Word / PowerPoint / Excel / images
 
 
 def ensure_dirs() -> None:
-    for d in (DATA_DIR, FILES_DIR, SCANS_DIR, LOG_DIR, OUTPUT_DIR):
+    for d in (DATA_DIR, FILES_DIR, SCANS_DIR, LOG_DIR, OUTPUT_DIR, BRANDING_DIR):
         d.mkdir(parents=True, exist_ok=True)
 
 
