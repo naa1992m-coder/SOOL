@@ -7,7 +7,7 @@ APP_NAME = "AIK3"
 APP_TITLE = "ai ك3 — المساعد الذكي والمكتبة"
 COPYRIGHT_OWNER = "ناصر مشيخي"
 COPYRIGHT = "© 2026 ناصر مشيخي — جميع الحقوق محفوظة"
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 
 IS_WINDOWS = sys.platform.startswith("win")
 
@@ -52,6 +52,7 @@ SCANS_DIR = DATA_DIR / "scans"
 LOG_DIR = DATA_DIR / "logs"
 BRANDING_DIR = DATA_DIR / "branding"
 ORG_LOGO = BRANDING_DIR / "org_logo.png"   # the user's own emblem; stays on this computer
+ORG_LOGO2 = BRANDING_DIR / "org_logo2.png"  # optional second logo (e.g. the parent ministry)
 DB_PATH = DATA_DIR / "aik3.db"
 OUTPUT_DIR = _output_dir()              # generated Word / PowerPoint / Excel / images
 

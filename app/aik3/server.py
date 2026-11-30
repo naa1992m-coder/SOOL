@@ -11,7 +11,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import assistant, config, db, imaging, ingest, llm, office, winsys
+from . import assistant, briefing, config, db, imaging, ingest, llm, office, winsys
 
 TOKEN = secrets.token_urlsafe(24)
 LAST_PING = [time.time()]
@@ -191,11 +191,11 @@ class Handler(BaseHTTPRequestHandler):
 def api_status(h):
     return {"engine": llm.status(), "stats": db.stats(), "version": config.VERSION, "windows": config.IS_WINDOWS,
             "output_dir": str(config.OUTPUT_DIR), "data_dir": str(config.DATA_DIR), "sd": imaging.sd_available(),
-            "copyright": config.COPYRIGHT, "org_logo": _org_logo_info()}
+            "copyright": config.COPYRIGHT, "org_logo": _org_logo_info(), "org_logo2": _org_logo_info(config.ORG_LOGO2)}
 
 
-def _org_logo_info():
-    p = config.ORG_LOGO
+def _org_logo_info(p=None):
+    p = p or config.ORG_LOGO
     if not p.is_file():
         return None
     info = file_info(p)
@@ -203,8 +203,8 @@ def _org_logo_info():
     return info
 
 
-@route("POST", "/branding/logo")
-def api_logo_upload(h):
+@route("POST", r"/branding/logo(2?)")
+def api_logo_upload(h, second=""):
     from PIL import Image, ImageOps
     import io
     data = h.body_bytes()
@@ -215,17 +215,97 @@ def api_logo_upload(h):
             im = ImageOps.exif_transpose(im).convert("RGBA")
             im.thumbnail((1024, 1024))
             config.ensure_dirs()
-            im.save(config.ORG_LOGO, "PNG", optimize=True)
+            target = config.ORG_LOGO2 if second else config.ORG_LOGO
+            im.save(target, "PNG", optimize=True)
     except Exception:
         raise ApiError("تعذر قراءة الصورة. استخدم PNG أو JPG.")
-    return _org_logo_info()
+    return _org_logo_info(target)
 
 
-@route("DELETE", "/branding/logo")
-def api_logo_delete(h):
-    if config.ORG_LOGO.is_file():
-        config.ORG_LOGO.unlink()
+@route("DELETE", r"/branding/logo(2?)")
+def api_logo_delete(h, second=""):
+    target = config.ORG_LOGO2 if second else config.ORG_LOGO
+    if target.is_file():
+        target.unlink()
     return {"ok": True}
+
+
+# ====================================================================== briefings (إيجاز)
+@route("GET", "/briefings")
+def api_briefings(h):
+    return briefing.list_briefings()
+
+
+@route("POST", "/briefings")
+def api_briefing_new(h):
+    d = h.body_json()
+    data = briefing.default_data()
+    if d.get("title"):
+        data["title"] = d["title"]
+    data["sections"] = [briefing.new_section("", "pin")]
+    return {"id": briefing.save_briefing(data)}
+
+
+@route("GET", r"/briefings/(\d+)")
+def api_briefing(h, bid):
+    data = briefing.get_briefing(int(bid))
+    if not data:
+        raise ApiError("غير موجود.", 404)
+    for sec in data.get("sections", []):
+        for ph in sec.get("photos", []):
+            for key in ("path", "after"):
+                if ph.get(key) and Path(ph[key]).is_file():
+                    ph[key + "_url"] = file_info(Path(ph[key]))["url"]
+    data["icons"] = [{"id": k, "label": briefing.ICON_LABELS[k]} for k in briefing.ICONS]
+    return data
+
+
+@route("PUT", r"/briefings/(\d+)")
+def api_briefing_save(h, bid):
+    d = h.body_json()
+    for sec in d.get("sections", []):
+        for ph in sec.get("photos", []):
+            for key in ("path_url", "after_url"):
+                ph.pop(key, None)
+    d.pop("icons", None)
+    briefing.save_briefing(d, int(bid))
+    return {"ok": True}
+
+
+@route("DELETE", r"/briefings/(\d+)")
+def api_briefing_delete(h, bid):
+    briefing.delete_briefing(int(bid))
+    return {"ok": True}
+
+
+@route("POST", r"/briefings/(\d+)/photo")
+def api_briefing_photo(h, bid):
+    raw = h.body_bytes()
+    if not raw:
+        raise ApiError("الملف فارغ.")
+    try:
+        p = briefing.store_photo(int(bid), h.query.get("name", "photo"), raw)
+    except Exception:
+        raise ApiError("تعذر قراءة الصورة.")
+    return {"path": p, "url": file_info(Path(p))["url"]}
+
+
+@route("POST", r"/briefings/(\d+)/duplicate")
+def api_briefing_dup(h, bid):
+    return {"id": briefing.duplicate_briefing(int(bid), bool(h.body_json().get("keep_photos")))}
+
+
+@route("POST", r"/briefings/(\d+)/build")
+def api_briefing_build(h, bid):
+    fmts = h.body_json().get("formats") or ["pptx", "pdf"]
+    res = briefing.build(int(bid), tuple(fmts))
+    title = (briefing.get_briefing(int(bid)) or {}).get("title", "إيجاز")
+    out = {"slides": res["slides"]}
+    for k in ("pptx", "pdf"):
+        if k in res:
+            remember_output(res[k], title, "إيجاز: " + title)
+            out[k] = file_info(res[k])
+    return out
 
 
 @route("POST", "/ping")

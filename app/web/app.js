@@ -134,6 +134,7 @@ const PAGES = {
   letters: { t: "الخطابات والمعاملات", s: "صياغة رسمية بقوالب جاهزة تتعلم من أسلوبك", i: "letter" },
   data: { t: "إدخال البيانات", s: "استخراج السجلات من النصوص والمستندات إلى جداول دقيقة", i: "table" },
   docs: { t: "استوديو المستندات", s: "Word · PowerPoint · Excel", i: "doc" },
+  briefings: { t: "الإيجازات", s: "عروض موقف سير العمل بنسب الإنجاز والصور — PowerPoint وPDF", i: "chart" },
   images: { t: "أدوات الصور", s: "تصاميم، شهادات، رسوم بيانية وتحرير صور", i: "image" },
   sep2: null,
   memory: { t: "الذاكرة والتعلّم", s: "ما يتذكره المساعد وما تعلمه من أعمالك المعتمدة", i: "brain" },
@@ -217,7 +218,7 @@ VIEWS.home = async view => {
     ["letters", "letter", "#0f766e", "صياغة خطاب", "قوالب رسمية جاهزة"], ["import", "scan", "#7c3aed", "مسح ضوئي", "من الماسح أو الكاميرا"],
     ["import", "drive", "#1f5fa8", "استيراد ملفات", "من القرص أو الفلاشة"], ["data", "table", "#d97706", "إدخال بيانات", "من نص إلى جدول"],
     ["docs", "word", "#2b579a", "مستند Word", "كتابة وتنسيق عربي"], ["docs/slides", "ppt", "#c43e1c", "عرض PowerPoint", "شرائح احترافية"],
-    ["docs/excel", "xls", "#217346", "جدول Excel", "جداول منسقة"], ["images", "image", "#db2777", "تصميم صورة", "بطاقات وشهادات ورسوم"],
+    ["docs/excel", "xls", "#217346", "جدول Excel", "جداول منسقة"], ["briefings", "chart", "#2f5a2c", "إيجاز موقف", "PowerPoint وPDF بالنسب والصور"],
   ];
   view.append(h(`<div class="grid g4 mt">${quick.map(([p, i, c, t, d]) => `<div class="card quick" data-go="${p}"><div class="ic-wrap" style="background:${c}">${icon(i)}</div><b>${t}</b><span>${d}</span></div>`).join("")}</div>`));
   $$("[data-go]", view).forEach(el => el.onclick = () => { const [p, a] = el.dataset.go.split("/"); go(p, a); });
@@ -707,6 +708,120 @@ VIEWS.docs = async (view, arg) => {
   tabs.find(b => b.dataset.t === start).click();
 };
 
+/* ------------------------------------------------------------ briefings (إيجاز) */
+VIEWS.briefings = async (view, arg) => {
+  view.append(h(`<div class="split" style="grid-template-columns:minmax(260px,320px) 1fr">
+    <div class="card" style="position:sticky;top:0"><div class="row"><h3 style="margin:0">${icon("chart")} الإيجازات</h3><span class="spacer"></span><button class="btn sm primary" id="bf-new">${icon("plus")} إيجاز جديد</button></div>
+      <div class="list mt" id="bf-list"></div>
+      <p class="small muted mt">أدخل العناصر وأرقامها (الإجمالي والمنجز) وأرفق الصور، ثم أنشئ العرض بضغطة واحدة. لتحديث الموقف لاحقًا استخدم «نسخ كإيجاز جديد» وعدّل الأرقام فقط.</p></div>
+    <div id="bf-main"><div class="card empty">${icon("chart")}<br>اختر إيجازًا أو أنشئ إيجازًا جديدًا</div></div></div>`));
+  let bf = null, icons = [];
+  const pct = s => { const t = Math.max(0, +s.total || 0), d = Math.max(0, Math.min(+s.done || 0, t || Infinity)); return { t, d, r: Math.max(0, t - d), p: t ? Math.round(100 * d / t) : 0 }; };
+  async function loadList() {
+    const list = await GET("/briefings");
+    $("#bf-list").innerHTML = list.map(b => `<div class="li ${bf && bf.id === b.id ? "active" : ""}" data-id="${b.id}"><div style="flex:1;min-width:0"><div class="t">${esc(b.title)}</div><div class="s">${esc(b.date)} · ${b.sections} عناصر · ${b.photos} صورة</div></div><span class="chip">${b.percent}%</span></div>`).join("") || `<div class="empty small">لا توجد إيجازات بعد</div>`;
+    $$("#bf-list .li").forEach(el => el.onclick = () => open(+el.dataset.id));
+  }
+  async function save(quiet) { await PUT("/briefings/" + bf.id, bf); if (!quiet) toast("حُفظ الإيجاز", "ok"); loadList(); }
+  const saveSoon = debounce(() => save(true).catch(() => {}), 900);
+  async function open(id) {
+    bf = await GET("/briefings/" + id); icons = bf.icons || []; delete bf.icons;
+    await loadList(); render();
+  }
+  function totals() {
+    const secs = bf.sections.filter(s => (s.name || "").trim());
+    const T = secs.reduce((a, s) => a + pct(s).t, 0), D = secs.reduce((a, s) => a + pct(s).d, 0);
+    return { T, D, R: Math.max(0, T - D), P: T ? Math.round(100 * D / T) : 0 };
+  }
+  function render() {
+    const m = $("#bf-main"), tt = totals();
+    m.innerHTML = `<div class="card">
+      <div class="row"><h3 style="margin:0">${icon("chart")} بيانات الإيجاز</h3><span class="spacer"></span>
+        <span class="chip">الإجمالي ${tt.T}</span><span class="chip">المنجز ${tt.D}</span><span class="chip gray">المتبقي ${tt.R}</span><span class="chip" style="background:#2f5a2c;color:#fff">${tt.P}%</span></div>
+      <div class="grid g3 mt">
+        <label class="f">عنوان الإيجاز<input class="in" data-k="title" value="${esc(bf.title)}"></label>
+        <label class="f">العنوان الفرعي<input class="in" data-k="subtitle" value="${esc(bf.subtitle)}" placeholder="موقف سير العمل"></label>
+        <label class="f">الوحدة / الجهة<input class="in" data-k="unit" value="${esc(bf.unit)}"></label>
+        <label class="f">التاريخ<input class="in" data-k="date" value="${esc(bf.date)}"></label>
+        <label class="f">رقم الإصدار (اختياري)<input class="in" data-k="version" value="${esc(bf.version)}" placeholder="v1"></label>
+        <label class="f">النمط<select class="in" data-k="theme"><option value="green">عسكري أخضر</option><option value="navy">كحلي رسمي</option><option value="sand">رملي</option></select></label>
+        <label class="f">عدد الصور في الشريحة<select class="in" data-k="photos_per_slide">${[2, 3, 4, 6].map(n => `<option ${+bf.photos_per_slide === n ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+        <label class="f">نص الختام<input class="in" data-k="closing" value="${esc(bf.closing)}"></label></div>
+      <div class="row mt">${[["dashboard", "لوحة نسب الإنجاز"], ["basmala", "شريحة البسملة"], ["agenda", "عناصر الإيجاز"], ["summary", "ملخص تنفيذي تلقائي"]].map(([k, l]) => `<label class="row small"><input type="checkbox" data-b="${k}" ${bf[k] ? "checked" : ""}> ${l}</label>`).join("")}</div>
+      <p class="small muted">الشعاران في أعلى الشرائح والخلفية الباهتة تؤخذ من الإعدادات ← شعار الجهة والخلفية.</p></div>
+      <div id="bf-secs"></div>
+      <div class="row mt"><button class="btn" id="bf-add">${icon("plus")} إضافة عنصر</button></div>
+      <div class="card mt"><div class="row">
+        <button class="btn primary" data-fmt="pptx,pdf">${icon("bolt")} إنشاء PowerPoint + PDF</button>
+        <button class="btn" data-fmt="pptx">${icon("ppt")} PowerPoint فقط</button><button class="btn" data-fmt="pdf">${icon("doc")} PDF فقط</button>
+        <span class="spacer"></span><button class="btn" id="bf-save">${icon("check")} حفظ</button><button class="btn" id="bf-dup">${icon("copy")} نسخ كإيجاز جديد</button><button class="btn danger" id="bf-del">${icon("trash")}</button></div>
+        <div id="bf-out" class="mt"></div></div>`;
+    $("[data-k=theme]", m).value = bf.theme || "green";
+    $$("[data-k]", m).forEach(i => i.oninput = i.onchange = () => { bf[i.dataset.k] = i.dataset.k === "photos_per_slide" ? +i.value : i.value; saveSoon(); });
+    $$("[data-b]", m).forEach(i => i.onchange = () => { bf[i.dataset.b] = i.checked; saveSoon(); });
+    $("#bf-add").onclick = () => { bf.sections.push({ id: Math.random().toString(16).slice(2, 10), name: "", icon: "pin", total: 0, done: 0, note: "", layout: "grid", photos: [] }); renderSecs(); saveSoon(); };
+    $("#bf-save").onclick = e => busy(e.currentTarget, () => save());
+    $("#bf-dup").onclick = async () => { const keep = confirm("نسخ الصور أيضًا؟ (موافق = نعم، إلغاء = نسخ العناصر والأرقام فقط)"); await save(true); const r = await POST(`/briefings/${bf.id}/duplicate`, { keep_photos: keep }); toast("أُنشئ إيجاز جديد — حدّث الأرقام", "ok"); open(r.id); };
+    $("#bf-del").onclick = async () => { if (!confirm("حذف هذا الإيجاز وصوره؟")) return; await DEL("/briefings/" + bf.id); bf = null; $("#bf-main").innerHTML = `<div class="card empty">حُذف</div>`; loadList(); };
+    $$("[data-fmt]", m).forEach(b => b.onclick = () => { b.dataset.busy = "يجهز العرض…"; busy(b, async () => {
+      await save(true);
+      const r = await POST(`/briefings/${bf.id}/build`, { formats: b.dataset.fmt.split(",") });
+      $("#bf-out").innerHTML = `<div class="small muted">${r.slides} شريحة</div>` + (r.pptx ? fileCard(r.pptx) : "") + (r.pdf ? `<div class="mt">${fileCard(r.pdf)}</div>` : "");
+      toast("تم إنشاء الإيجاز", "ok");
+    }); });
+    renderSecs();
+  }
+  function renderSecs() {
+    const box = $("#bf-secs");
+    box.innerHTML = bf.sections.map((s, i) => { const c = pct(s); return `<div class="card mt" data-i="${i}">
+      <div class="row"><span class="chip">${String(i + 1).padStart(2, "0")}</span>
+        <input class="in" data-f="name" value="${esc(s.name)}" placeholder="اسم العنصر (مثال: نقاط القتال المستحدثة)" style="flex:1;font-weight:700">
+        <select class="in" data-f="icon" style="width:150px">${icons.map(o => `<option value="${o.id}" ${s.icon === o.id ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select>
+        <button class="icon-btn" data-mv="-1" title="أعلى">↑</button><button class="icon-btn" data-mv="1" title="أسفل">↓</button><button class="icon-btn" data-rm title="حذف">${icon("trash")}</button></div>
+      <div class="row mt">
+        <label class="f">الإجمالي<input class="in" type="number" min="0" data-f="total" value="${+s.total || 0}" style="width:110px"></label>
+        <label class="f">المنجز<input class="in" type="number" min="0" data-f="done" value="${+s.done || 0}" style="width:110px"></label>
+        <div class="f"><span>المتبقي</span><b data-o="r" style="font-size:20px;color:var(--danger)">${c.r}</b></div>
+        <div class="f" style="flex:1"><span>نسبة الإنجاز <b data-o="p">${c.p}%</b></span><div class="progress"><div data-o="bar" style="width:${c.p}%"></div></div></div>
+        <label class="f">عرض الصور<select class="in" data-f="layout"><option value="grid" ${s.layout !== "before_after" ? "selected" : ""}>صور متتالية</option><option value="before_after" ${s.layout === "before_after" ? "selected" : ""}>قبل / بعد</option></select></label></div>
+      <label class="f mt">ملاحظة تظهر تحت الجدول (اختياري)<textarea class="in" data-f="note" rows="2" style="min-height:50px">${esc(s.note || "")}</textarea></label>
+      <div class="thumbs mt">${(s.photos || []).map((ph, j) => `<div class="card" style="padding:6px;width:${s.layout === "before_after" ? 250 : 130}px" data-j="${j}">
+          <div class="row" style="gap:4px;flex-wrap:nowrap">${ph.path_url ? `<img src="${esc(ph.path_url)}" style="height:110px;width:${s.layout === "before_after" ? 115 : 116}px;object-fit:cover;border-radius:8px" title="قبل">` : ""}${s.layout === "before_after" ? (ph.after_url ? `<img src="${esc(ph.after_url)}" style="height:110px;width:115px;object-fit:cover;border-radius:8px" title="بعد">` : `<button class="btn sm" data-after>+ صورة «بعد»</button>`) : ""}</div>
+          <input class="in mt" data-cap value="${esc(ph.caption || "")}" placeholder="تعليق (اختياري)" style="padding:5px 7px;font-size:12px">
+          <button class="btn sm danger mt" data-del style="width:100%;justify-content:center">حذف</button></div>`).join("")}
+        <label class="drop" style="padding:14px;min-width:130px;display:grid;place-items:center">${icon("image")}<span class="small">${s.layout === "before_after" ? "إضافة صورة «قبل»" : "إضافة صور"}</span><input type="file" accept="image/*" multiple hidden data-up></label></div></div>`; }).join("");
+    $$(".card[data-i]", box).forEach(card => {
+      const i = +card.dataset.i, s = bf.sections[i];
+      const upd = () => { const c = pct(s); $("[data-o=r]", card).textContent = c.r; $("[data-o=p]", card).textContent = c.p + "%"; $("[data-o=bar]", card).style.width = c.p + "%"; };
+      $$("[data-f]", card).forEach(inp => inp.oninput = inp.onchange = () => {
+        const f = inp.dataset.f; s[f] = (f === "total" || f === "done") ? Math.max(0, +inp.value || 0) : inp.value;
+        if (f === "layout") renderSecs(); else upd();
+        saveSoon();
+      });
+      $$("[data-mv]", card).forEach(b => b.onclick = () => { const j = i + +b.dataset.mv; if (j < 0 || j >= bf.sections.length) return; [bf.sections[i], bf.sections[j]] = [bf.sections[j], bf.sections[i]]; renderSecs(); saveSoon(); });
+      $("[data-rm]", card).onclick = () => { if (confirm("حذف هذا العنصر وصوره من الإيجاز؟")) { bf.sections.splice(i, 1); renderSecs(); saveSoon(); } };
+      $("[data-up]", card).onchange = async e => {
+        const files = [...e.target.files]; const lab = e.target.closest("label"); lab.querySelector("span").textContent = "يرفع…";
+        for (const f of files) {
+          try { const r = await api("POST", `/briefings/${bf.id}/photo?name=${encodeURIComponent(f.name)}`, undefined, f); s.photos.push({ path: r.path, path_url: r.url, caption: "" }); }
+          catch (er) { toast(er.message, "err"); }
+        }
+        renderSecs(); save(true);
+      };
+      $$("[data-j]", card).forEach(pc => {
+        const j = +pc.dataset.j, ph = s.photos[j];
+        $("[data-cap]", pc).oninput = e => { ph.caption = e.target.value; saveSoon(); };
+        $("[data-del]", pc).onclick = () => { s.photos.splice(j, 1); renderSecs(); saveSoon(); };
+        const ab = $("[data-after]", pc);
+        if (ab) ab.onclick = () => { const inp = h(`<input type="file" accept="image/*" hidden>`); document.body.append(inp); inp.onchange = async () => { const f = inp.files[0]; inp.remove(); if (!f) return; const r = await api("POST", `/briefings/${bf.id}/photo?name=${encodeURIComponent(f.name)}`, undefined, f); ph.after = r.path; ph.after_url = r.url; renderSecs(); save(true); }; inp.click(); };
+      });
+    });
+  }
+  $("#bf-new").onclick = async () => { const r = await POST("/briefings", { title: "إيجاز " + new Date().toLocaleDateString("ar-SA-u-nu-latn") }); await open(r.id); };
+  await loadList();
+  if (arg) open(+arg);
+};
+
 /* ------------------------------------------------------------ images */
 VIEWS.images = async view => {
   const sizes = await GET("/images/sizes");
@@ -853,6 +968,9 @@ VIEWS.settings = async view => {
       <div class="row" style="align-items:flex-start"><div id="lg-prev" style="width:120px;height:120px;border:1px dashed var(--line);border-radius:12px;display:grid;place-items:center;background:var(--panel-2)"></div>
         <div style="flex:1"><p class="small muted" style="margin-top:0">ارفع شعار جهتك (PNG بخلفية شفافة يفضّل). يُحفظ على هذا الجهاز فقط، ويظهر في الشريط الجانبي وخلفية الواجهة وترويسة الخطابات والشهادات.</p>
         <div class="row"><input type="file" id="lg-file" accept="image/png,image/jpeg,image/webp" hidden><button class="btn primary" id="lg-up">${icon("import")} رفع شعار الجهة</button><button class="btn danger" id="lg-del">${icon("trash")} إزالة</button></div></div></div>
+      <div class="row mt" style="align-items:flex-start"><div id="lg2-prev" style="width:120px;height:80px;border:1px dashed var(--line);border-radius:12px;display:grid;place-items:center;background:var(--panel-2)"></div>
+        <div style="flex:1"><p class="small muted" style="margin-top:0">شعار ثانٍ (اختياري) يظهر في الزاوية المقابلة لشرائح الإيجاز، مثل شعار الوزارة.</p>
+        <div class="row"><input type="file" id="lg2-file" accept="image/png,image/jpeg,image/webp" hidden><button class="btn" id="lg2-up">${icon("import")} رفع الشعار الثاني</button><button class="btn danger" id="lg2-del">${icon("trash")}</button></div></div></div>
       <div class="grid g2 mt"><label class="row small"><input type="checkbox" data-s="show_watermark" ${s.show_watermark !== false ? "checked" : ""}> إظهار الشعار كخلفية للواجهة</label>
         <label class="row small"><input type="checkbox" data-s="logo_in_letters" ${s.logo_in_letters !== false ? "checked" : ""}> وضع الشعار في ترويسة الخطابات</label></div>
       <label class="f mt">شفافية الخلفية<input type="range" min="0.02" max="0.25" step="0.01" data-s="watermark_opacity" value="${esc(s.watermark_opacity ?? 0.06)}"></label>
@@ -893,6 +1011,11 @@ VIEWS.settings = async view => {
   $("#lg-up").onclick = () => $("#lg-file").click();
   $("#lg-file").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { await api("POST", "/branding/logo", undefined, f); await refreshStatus(); applyBranding(); showLogo(); toast("رُفع شعار الجهة", "ok"); } catch (er) { toast(er.message, "err"); } };
   $("#lg-del").onclick = async () => { if (!confirm("إزالة شعار الجهة؟")) return; await DEL("/branding/logo"); await refreshStatus(); applyBranding(); showLogo(); };
+  const showLogo2 = () => { const lg = (state.status || {}).org_logo2; $("#lg2-prev").innerHTML = lg ? `<img src="${esc(lg.url)}" style="max-width:110px;max-height:72px">` : `<span class="small muted">لا يوجد</span>`; };
+  showLogo2();
+  $("#lg2-up").onclick = () => $("#lg2-file").click();
+  $("#lg2-file").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { await api("POST", "/branding/logo2", undefined, f); await refreshStatus(); showLogo2(); toast("رُفع الشعار الثاني", "ok"); } catch (er) { toast(er.message, "err"); } };
+  $("#lg2-del").onclick = async () => { await DEL("/branding/logo2"); await refreshStatus(); showLogo2(); };
   $("[data-s=theme]").onchange = e => save(e.currentTarget);
   $("#eng-restart").onclick = e => busy(e.currentTarget, async () => { await POST("/engine/restart"); toast("يعاد تشغيل النموذج…"); });
   $("#bk").onclick = e => busy(e.currentTarget, async () => { $("#bk-out").innerHTML = fileCard(await POST("/backup")); });

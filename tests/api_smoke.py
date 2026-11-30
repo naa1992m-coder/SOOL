@@ -186,6 +186,21 @@ def main():
     call("DELETE", "/branding/logo")
     st = call("GET", "/status")
     check("copyright + logo removed", "ناصر مشيخي" in st.get("copyright", "") and st.get("org_logo") is None, st.get("copyright"))
+    bid = call("POST", "/briefings", {"title": "إيجاز اختبار"})["id"]
+    bf = call("GET", f"/briefings/{bid}")
+    buf = io.BytesIO()
+    Image.new("RGB", (800, 1200), (150, 120, 80)).save(buf, "JPEG")
+    ph = call("POST", f"/briefings/{bid}/photo?name=a.jpg", raw=buf.getvalue())
+    bf["sections"] = [{"id": "s1", "name": "نقاط القتال المستحدثة", "icon": "pin", "total": 15, "done": 13, "note": "",
+                       "layout": "grid", "photos": [{"path": ph["path"], "caption": "موقع 1"}] * 3},
+                      {"id": "s2", "name": "تحسينات الطرق", "icon": "road", "total": 4, "done": 3, "note": "",
+                       "layout": "before_after", "photos": [{"path": ph["path"], "after": ph["path"], "caption": "طريق"}]}]
+    bf["summary"] = True
+    call("PUT", f"/briefings/{bid}", bf)
+    out = call("POST", f"/briefings/{bid}/build", {"formats": ["pptx", "pdf"]})
+    check("briefing -> pptx + pdf", out.get("pptx", {}).get("name", "").endswith(".pptx") and out.get("pdf", {}).get("name", "").endswith(".pdf") and out.get("slides", 0) >= 9, out)
+    dup = call("POST", f"/briefings/{bid}/duplicate", {"keep_photos": False})
+    check("briefing duplicate", call("GET", f"/briefings/{dup['id']}")["sections"][0]["photos"] == [], dup)
     b = call("POST", "/backup")
     check("backup", b.get("name", "").endswith(".zip"), b)
     st = call("GET", "/status")["stats"]
