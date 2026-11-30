@@ -69,7 +69,7 @@ def start(wait: bool = False) -> dict:
         ctx = int(db.get_setting("ctx_size", 8192) or 8192)
         args = [str(engine), "-m", str(mp), "--host", "127.0.0.1", "--port", str(port),
                 "-c", str(ctx), "-t", str(threads), "--no-webui", "--jinja",
-                "--reasoning-budget", "0", "-np", "1", "--no-warmup"]
+                "--reasoning-budget", "0", "-np", "1", "--no-warmup", "--cache-reuse", "256"]
         global _log_file
         config.ensure_dirs()
         _log_file = open(config.LOG_DIR / "engine.log", "ab", buffering=0)

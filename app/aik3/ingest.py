@@ -16,7 +16,7 @@ from . import config, db, winsys
 from .textnorm import fix_visual_arabic
 
 TEXT_EXT = {".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".log", ".ini", ".html", ".htm", ".rtf"}
-DOC_EXT = {".pdf", ".docx", ".pptx", ".xlsx", ".xlsm"}
+DOC_EXT = {".pdf", ".docx", ".doc", ".pptx", ".xlsx", ".xlsm"}
 IMG_EXT = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".gif", ".webp"}
 SUPPORTED = TEXT_EXT | DOC_EXT | IMG_EXT
 MAX_FILE = 300 * 1024 * 1024
@@ -201,6 +201,18 @@ def extract(path: Path) -> tuple[str, dict]:
         return _pdf_text(path)
     if ext == ".docx":
         return _docx_text(path), {}
+    if ext == ".doc":
+        # old Word format: convert through Microsoft Word when it is installed
+        tmp = config.DATA_DIR / "incoming" / (uuid.uuid4().hex[:8] + ".docx")
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            winsys.word_convert(str(path), str(tmp), "docx")
+            return _docx_text(tmp), {"converted": "word"}
+        except Exception as e:
+            return "", {"error": "ملفات ‎.doc‎ تحتاج Microsoft Word للتحويل: %s" % e}
+        finally:
+            if tmp.exists():
+                tmp.unlink()
     if ext == ".pptx":
         return _pptx_text(path), {}
     if ext in (".xlsx", ".xlsm"):

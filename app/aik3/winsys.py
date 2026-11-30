@@ -284,3 +284,38 @@ def install_arabic_ocr() -> str:
     script = "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-Command',%s" % _ps_quote(cmd)
     _powershell(script, timeout=60)
     return "بدأ تثبيت حزمة التعرف على النص العربي في نافذة منفصلة (تحتاج اتصالًا بخدمة Windows Update)."
+
+
+# ------------------------------------------------------------------ Microsoft Word (conversion with full fidelity)
+def word_available() -> bool:
+    if not config.IS_WINDOWS:
+        return False
+    try:
+        import winreg
+        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"Word.Application"))
+        return True
+    except OSError:
+        return False
+
+
+def word_convert(src: str, dst: str, fmt: str = "docx") -> str:
+    """Open any file Word understands (.doc, .rtf, .pdf, .docx) and save it as .docx or .pdf."""
+    if not word_available():
+        raise RuntimeError("برنامج Microsoft Word غير مثبت على هذا الجهاز.")
+    code = "17" if fmt == "pdf" else "16"
+    save = ("$d.ExportAsFixedFormat(%s, 17)" % _ps_quote(dst)) if fmt == "pdf" else ("$d.SaveAs2(%s, %s)" % (_ps_quote(dst), code))
+    script = f"""
+$w = New-Object -ComObject Word.Application
+$w.Visible = $false
+$w.DisplayAlerts = 0
+try {{
+  $d = $w.Documents.Open({_ps_quote(src)}, $false, $true, $false)
+  {save}
+  $d.Close(0)
+  Write-Output 'OK'
+}} finally {{ $w.Quit() }}
+"""
+    r = _powershell(script, timeout=300)
+    if "OK" not in _decode(r.stdout) or not Path(dst).is_file():
+        raise RuntimeError("تعذر التحويل عبر Word: " + (_decode(r.stderr) or _decode(r.stdout))[:300])
+    return dst

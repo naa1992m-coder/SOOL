@@ -142,6 +142,7 @@ const PAGES = {
   import: { t: "الإدخال والمسح الضوئي", s: "من الملفات، القرص الصلب، الفلاشة، الماسح الضوئي أو الكاميرا", i: "import" },
   sep1: null,
   letters: { t: "الخطابات والمعاملات", s: "صياغة رسمية بقوالب جاهزة تتعلم من أسلوبك", i: "letter" },
+  forms: { t: "النماذج", s: "أدرج معاملاتك القديمة — تُحفظ بصيغتها كما هي وتُعبّأ وتُستخرج بياناتها فورًا", i: "doc" },
   data: { t: "إدخال البيانات", s: "استخراج السجلات من النصوص والمستندات إلى جداول دقيقة", i: "table" },
   docs: { t: "استوديو المستندات", s: "Word · PowerPoint · Excel", i: "doc" },
   briefings: { t: "الإيجازات", s: "عروض موقف سير العمل بنسب الإنجاز والصور — PowerPoint وPDF", i: "chart" },
@@ -384,6 +385,7 @@ VIEWS.library = async (view, arg) => {
         <button class="btn soft" data-m="fields">استخراج البيانات</button>
         <button class="btn soft" data-m="reply">اقترح ردًا</button>
         <span class="spacer"></span>
+        ${it.file && /\.(docx|doc|rtf|pdf)$/i.test(it.file.name) ? `<button class="btn" id="it-form" title="احفظه كنموذج يُعاد استخدامه بنفس الشكل">${icon("doc")} تحويل إلى نموذج</button>` : ""}
         <button class="btn" id="it-learn" title="أضفه لأمثلة التعلّم">${icon("star")} اعتماد كمثال</button>
         <button class="btn danger" id="it-del">${icon("trash")}</button>
       </div>
@@ -393,6 +395,7 @@ VIEWS.library = async (view, arg) => {
       <div class="row end mt"><button class="btn primary" id="it-save">${icon("check")} حفظ التعديلات</button></div>`;
     if (!it.content.trim() && /image|scan/.test(it.kind)) $("#it-ai").innerHTML = `<div class="small muted">لا يوجد نص مستخرج. تأكد من تثبيت حزمة التعرف على النص العربي من الإعدادات.</div>`;
     $("#it-save").onclick = e => busy(e.currentTarget, async () => { await PUT("/items/" + id, { title: $("#it-title").value, tags: $("#it-tags").value, content: $("#it-content").value }); toast("حُفظ", "ok"); load(); });
+    if ($("#it-form")) $("#it-form").onclick = () => go("forms", "item:" + id);
     $("#it-del").onclick = async () => { if (confirm("حذف هذا العنصر من المكتبة؟")) { await DEL("/items/" + id); pv.innerHTML = `<div class="empty">حُذف</div>`; load(); } };
     $("#it-learn").onclick = () => modal("اعتماد كمثال للتعلّم", `<label class="f">الفئة<select class="in" id="lc">${["letter", "transaction", "circular", "memo", "minutes", "email", "chat"].map(c => `<option>${c}</option>`).join("")}</select></label><div class="row end mt"><button class="btn primary" id="lc-ok">اعتماد</button></div>`, b => {
       $("#lc-ok", b).onclick = async () => { await POST("/examples/import", { item_ids: [id], category: $("#lc", b).value }); closeModal(); toast("أُضيف إلى أمثلة التعلّم", "ok"); };
@@ -633,8 +636,14 @@ VIEWS.data = async view => {
     ds = await GET("/datasets/" + id); await loadList();
     const m = $("#ds-main");
     m.innerHTML = `<div class="row"><h3 style="margin:0">${esc(ds.name)}</h3><button class="btn sm" id="ds-edit">✎ تعديل</button><span class="spacer"></span><button class="btn sm" id="ds-doc">${icon("word")} كشف Word</button><button class="btn sm primary" id="ds-xls">${icon("xls")} تصدير Excel</button></div>
+      <div class="row mt"><label class="btn sm soft">${icon("import")} استيراد الصفوف من ملف (Word / Excel / PDF) — فوري ودقيق<input type="file" id="ds-imp" hidden accept=".docx,.xlsx,.xlsm,.csv,.pdf"></label><span class="small muted" id="ds-imp-st"></span></div>
       <div class="tabs mt"><button class="active" data-t="ex">استخراج ذكي</button><button data-t="rows">السجلات المحفوظة (${ds.rows.length})</button><button data-t="manual">إدخال يدوي</button></div><div id="ds-tab"></div>`;
     $("#ds-edit").onclick = () => editDs(ds);
+    $("#ds-imp").onchange = async e => {
+      const f = e.target.files[0]; if (!f) return; $("#ds-imp-st").textContent = "يقرأ الجداول…";
+      try { const r = await api("POST", `/datasets/${ds.id}/import_file?name=${encodeURIComponent(f.name)}`, undefined, f); toast(`أُضيف ${r.count} صف`, "ok"); $("#ds-imp-st").textContent = "طابق الأعمدة: " + Object.entries(r.mapped).map(([a, b]) => a === b ? a : `${a} ← ${b}`).join("، "); open(ds.id); }
+      catch (er) { $("#ds-imp-st").textContent = ""; toast(er.message, "err"); }
+    };
     $("#ds-xls").onclick = e => busy(e.currentTarget, async () => { const f = await POST(`/datasets/${ds.id}/export`); m.append(h(fileCard(f))); });
     $("#ds-doc").onclick = () => modal("كشف Word", `<label class="f">عنوان الكشف<input class="in" id="kd-t" value="${esc(ds.name)}"></label><label class="row small mt"><input type="checkbox" id="kd-i" checked> عمود «العدد» بالترقيم</label><p class="small muted">التوقيع أسفل الكشف يؤخذ من الإعدادات (الرتبة والاسم والمنصب).</p><div class="row end mt"><button class="btn primary" id="kd-ok">${icon("word")} إنشاء</button></div>`, b => {
       $("#kd-ok", b).onclick = e => busy(e.currentTarget, async () => { const f = await POST(`/datasets/${ds.id}/export_docx`, { title: $("#kd-t", b).value, index: $("#kd-i", b).checked }); closeModal(); m.append(h(fileCard(f))); });
@@ -731,6 +740,145 @@ VIEWS.docs = async (view, arg) => {
   };
   const start = { slides: "slides", excel: "excel", outputs: "outputs" }[arg] || "writer";
   tabs.find(b => b.dataset.t === start).click();
+};
+
+/* ------------------------------------------------------------ forms (النماذج) */
+VIEWS.forms = async (view, arg) => {
+  view.append(h(`<div class="split" style="grid-template-columns:minmax(280px,340px) 1fr">
+    <div class="card" style="position:sticky;top:0">
+      <div class="row"><h3 style="margin:0">${icon("doc")} نماذجي</h3></div>
+      <label class="drop mt" id="fm-drop" style="display:block">${icon("import")}<br><b>أدرج معاملة قديمة</b><br><span class="small">Word ‏(docx / doc) أو PDF أو صورة ممسوحة</span>
+        <input type="file" id="fm-file" hidden accept=".docx,.doc,.rtf,.pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp"></label>
+      <label class="row small mt"><input type="checkbox" id="fm-ai"> تحليل إضافي بالذكاء الاصطناعي (أبطأ)</label>
+      <div class="small muted mt" id="fm-word"></div>
+      <div class="list mt" id="fm-list"></div></div>
+    <div id="fm-main"><div class="card empty">${icon("doc")}<br><b>كيف تعمل النماذج؟</b>
+      <ol class="small" style="text-align:right;line-height:2;max-width:560px;margin:10px auto">
+        <li>أدرج معاملة قديمة (خطاب، محضر، كشف…). يُحفظ الملف الأصلي بتنسيقه كما هو.</li>
+        <li>يكتشف التطبيق الأجزاء المتغيرة تلقائيًا (الاسم، الرقم، الرتبة، الوحدة، التواريخ، أرقام المراجع، صفوف الجداول) فتراجعها وتعتمدها.</li>
+        <li>عند كل معاملة جديدة: اكتب القيم أو الصق نصًا/ارفع ملفًا ليستخرجها تلقائيًا، ثم «إنشاء» — يخرج Word بنفس الشكل حرفيًا.</li></ol></div></div></div>`));
+  let review = null, form = null;
+  const kindName = { label: "حقل معنون", date: "تاريخ", number: "رقم مرجع", day: "يوم", count: "عدد", duration: "مدة", ai: "ذكاء اصطناعي", manual: "يدوي" };
+  async function loadList() {
+    const r = await GET("/forms");
+    $("#fm-word").innerHTML = r.word ? "✔ Microsoft Word متاح: تُقبل ملفات doc وPDF ويمكن الإخراج PDF." : "لإدراج ملفات ‎.doc‎ وPDF بشكلها الكامل يلزم Microsoft Word على الجهاز. ملفات ‎.docx‎ تعمل دائمًا.";
+    state.wordAvailable = r.word;
+    $("#fm-list").innerHTML = r.forms.map(f => `<div class="li ${form && form.id === f.id ? "active" : ""}" data-id="${f.id}"><div style="flex:1;min-width:0"><div class="t">${esc(f.name)}</div><div class="s">${f.nfields} حقل${f.ntables ? ` · ${f.ntables} جدول` : ""} · استُخدم ${f.uses}×</div></div></div>`).join("") || `<div class="empty small">لا توجد نماذج بعد</div>`;
+    $$("#fm-list .li").forEach(el => el.onclick = () => openForm(+el.dataset.id));
+  }
+  async function upload(file) {
+    const m = $("#fm-main");
+    m.innerHTML = `<div class="card empty"><span class="spin"></span><br>يحلل «${esc(file.name)}»…</div>`;
+    try {
+      review = await api("POST", `/forms/analyze?name=${encodeURIComponent(file.name)}&ai=${$("#fm-ai").checked ? 1 : 0}`, undefined, file);
+      review.category = "letter"; renderReview();
+    } catch (e) { m.innerHTML = `<div class="card empty" style="color:var(--danger)">${esc(e.message)}</div>`; }
+  }
+  $("#fm-file").onchange = e => { if (e.target.files[0]) upload(e.target.files[0]); e.target.value = ""; };
+  const drop = $("#fm-drop");
+  ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", e => { if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); });
+
+  function highlight(text, fields) {
+    let out = esc(text);
+    [...fields].filter(f => f.keep !== false).sort((a, b) => b.value.length - a.value.length).forEach(f => {
+      const v = esc(f.value); if (v) out = out.split(v).join(`<mark title="${esc(f.label)}">${v}</mark>`);
+    });
+    return out;
+  }
+  function renderReview(editing) {
+    const r = review, m = $("#fm-main");
+    m.innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">${icon("check")} مراجعة الحقول المتغيرة</h3><span class="spacer"></span><span class="chip gray">${r.source === "docx" ? "Word — الشكل محفوظ كما هو" : r.source === "word" ? "حُوّل عبر Word — الشكل محفوظ" : "نص — تنسيق تقريبي"}</span></div>
+      ${r.note ? `<div class="small mt" style="color:var(--danger)">${esc(r.note)}</div>` : ""}
+      <div class="grid g2 mt"><label class="f">اسم النموذج<input class="in" id="rv-name" value="${esc(r.name || "")}"></label>
+        <label class="f">النوع<select class="in" id="rv-cat">${[["letter", "خطاب"], ["record", "محضر"], ["list", "كشف"], ["form", "نموذج / استمارة"], ["other", "أخرى"]].map(([k, l]) => `<option value="${k}" ${r.category === k ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
+      <p class="small muted">الأجزاء المظللة ستتغير في كل معاملة جديدة، وكل ما عداها يبقى كما هو حرفيًا. ألغِ تحديد ما لا تريد تغييره، وعدّل أسماء الحقول بما يناسبك.</p>
+      <div class="preview" style="max-height:260px">${highlight(r.text, r.fields)}</div>
+      <table class="grid-t mt"><thead><tr><th style="width:40px">✔</th><th>اسم الحقل</th><th>القيمة في المعاملة القديمة</th><th>النوع</th><th>مرات</th></tr></thead><tbody>
+      ${r.fields.map((f, i) => `<tr data-i="${i}"><td><input type="checkbox" data-k ${f.keep !== false ? "checked" : ""}></td><td><input data-l value="${esc(f.label)}"></td><td class="small">${esc(f.value)}</td><td><span class="chip gray">${kindName[f.kind] || f.kind}</span></td><td class="small">${f.count ?? ""}</td></tr>`).join("") || `<tr><td colspan="5" class="empty small">لم تُكتشف حقول تلقائيًا — أضفها يدويًا بالأسفل</td></tr>`}</tbody></table>
+      <div class="row mt"><input class="in" id="rv-val" placeholder="انسخ نصًا من المعاملة ليصبح حقلًا متغيرًا" style="flex:2"><input class="in" id="rv-lab" placeholder="اسم الحقل" style="flex:1"><button class="btn" id="rv-add">${icon("plus")} إضافة حقل</button></div>
+      ${(r.tables || []).length ? `<h4>الجداول (تُعبّأ صفوفها في كل معاملة)</h4>${r.tables.map((t, i) => `<div class="row small" data-t="${i}"><input type="checkbox" data-tk ${t.keep !== false ? "checked" : ""}> <b>${esc(t.label)}</b>: ${t.headers.map(esc).join(" | ")} <span class="muted">(${t.sample_rows.length} صف)</span></div>`).join("")}` : ""}
+      <div class="row mt"><button class="btn primary" id="rv-save">${icon("check")} ${editing ? "حفظ التعديلات" : "حفظ النموذج"}</button><button class="btn" id="rv-cancel">إلغاء</button></div></div>`;
+    $$("tr[data-i]", m).forEach(tr => { const f = r.fields[+tr.dataset.i]; $("[data-k]", tr).onchange = e => { f.keep = e.target.checked; renderReview(editing); }; $("[data-l]", tr).oninput = e => f.label = e.target.value; });
+    $$("[data-t]", m).forEach(d => { $("[data-tk]", d).onchange = e => r.tables[+d.dataset.t].keep = e.target.checked; });
+    $("#rv-add").onclick = () => {
+      const v = $("#rv-val").value.trim(), l = $("#rv-lab").value.trim() || "حقل";
+      if (!v) return; if (!r.text.includes(v)) return toast("النص غير موجود حرفيًا في المعاملة — انسخه منها كما هو", "err");
+      r.fields.push({ label: l, value: v, kind: "manual", keep: true, count: r.text.split(v).length - 1 }); renderReview(editing);
+    };
+    $("#rv-cancel").onclick = () => { review = null; form ? openForm(form.id) : (m.innerHTML = ""); };
+    $("#rv-save").onclick = e => busy(e.currentTarget, async () => {
+      const labels = r.fields.filter(f => f.keep !== false).map(f => f.label.trim());
+      if (new Set(labels).size !== labels.length) throw new Error("يوجد اسم حقل مكرر — اجعل كل اسم مختلفًا");
+      const body = { name: $("#rv-name").value || "نموذج", category: $("#rv-cat").value, fields: r.fields, tables: r.tables, text: r.text, file_path: r.file_path, source: r.source };
+      let id = editing ? form.id : null;
+      if (editing) await PUT("/forms/" + id, body); else id = (await POST("/forms", body)).id;
+      toast("حُفظ النموذج", "ok"); review = null; await loadList(); openForm(id);
+    });
+  }
+  async function openForm(id) {
+    form = await GET("/forms/" + id); await loadList();
+    const m = $("#fm-main"), fields = form.fields.filter(f => f.keep !== false), tables = form.tables.filter(t => t.keep !== false);
+    const hist = form.history || {};
+    m.innerHTML = `<div class="card"><div class="row"><h3 style="margin:0">${icon("doc")} ${esc(form.name)}</h3><span class="spacer"></span>
+        ${form.file ? `<button class="btn sm" id="fm-orig">${icon("open")} الأصل</button>` : ""}<button class="btn sm" id="fm-edit">✎ الحقول</button><button class="btn sm danger" id="fm-del">${icon("trash")}</button></div>
+      <div class="card mt" style="background:var(--panel-2)"><b>${icon("bolt")} تعبئة تلقائية</b> <span class="small muted">الصق نص المعاملة الواردة أو ارفع ملفها (Word / Excel / PDF / صورة) ليستخرج القيم والجداول فورًا.</span>
+        <textarea class="in mt" id="fm-src" rows="3" placeholder="الصق هنا نص برقية/خطاب/كشف…"></textarea>
+        <div class="row mt"><button class="btn primary" id="fm-ext">${icon("bolt")} استخراج من النص</button>
+          <label class="btn">${icon("import")} استخراج من ملف<input type="file" id="fm-extf" hidden accept=".docx,.xlsx,.xlsm,.csv,.pdf,.png,.jpg,.jpeg,.txt"></label>
+          <label class="row small"><input type="checkbox" id="fm-ext-ai" checked> استعن بالذكاء الاصطناعي للحقول الناقصة</label></div></div>
+      <div class="grid g2 mt">${fields.map(f => `<label class="f">${esc(f.label)}<input class="in" data-fl="${esc(f.label)}" placeholder="${esc(f.value)}" list="dl-${esc(f.label).replace(/\s/g, "_")}">
+          <datalist id="dl-${esc(f.label).replace(/\s/g, "_")}">${(hist[f.label] || []).map(v => `<option value="${esc(v)}">`).join("")}</datalist></label>`).join("")}</div>
+      <p class="small muted">الحقل الفارغ يبقى بقيمته القديمة كما في الأصل. الأرقام تُكتب تلقائيًا بنفس نوع الأرقام في الأصل (١٢٣ أو 123).</p>
+      ${tables.map(t => `<div class="mt" data-tb="${t.index}"><div class="row"><b>${esc(t.label)}</b><span class="spacer"></span>
+          <button class="btn sm" data-paste>لصق من Excel</button><button class="btn sm" data-addrow>${icon("plus")} صف</button><button class="btn sm" data-keep>الصفوف القديمة</button></div>
+        <div style="overflow:auto;max-height:340px" class="mt"><table class="grid-t"><thead><tr>${t.headers.map(x => `<th>${esc(x)}</th>`).join("")}<th></th></tr></thead><tbody></tbody></table></div></div>`).join("")}
+      <div class="row mt"><input class="in" id="fm-title" placeholder="اسم الملف الناتج (اختياري)" style="flex:1">
+        ${state.wordAvailable ? `<label class="row small"><input type="checkbox" id="fm-pdf"> PDF أيضًا</label>` : ""}
+        <button class="btn primary" id="fm-go">${icon("word")} إنشاء المعاملة</button></div>
+      <div id="fm-out" class="mt"></div></div>`;
+    const tableRows = {};
+    tables.forEach(t => { tableRows[t.index] = []; });
+    function renderRows(t) {
+      const box = $(`[data-tb="${t.index}"] tbody`, m), rows = tableRows[t.index];
+      box.innerHTML = rows.map((r, i) => `<tr data-r="${i}">${t.headers.map((_, j) => `<td><input data-c="${j}" value="${esc(r[j] ?? "")}"></td>`).join("")}<td><button class="icon-btn" data-rm style="width:28px;height:28px">${icon("trash")}</button></td></tr>`).join("") || `<tr><td colspan="${t.headers.length + 1}" class="empty small">أضف صفوفًا أو الصقها من Excel أو استخرجها من ملف</td></tr>`;
+      $$("tr[data-r]", box).forEach(tr => { const r = rows[+tr.dataset.r]; $$("[data-c]", tr).forEach(inp => inp.oninput = () => r[+inp.dataset.c] = inp.value); $("[data-rm]", tr).onclick = () => { rows.splice(+tr.dataset.r, 1); renderRows(t); }; });
+    }
+    tables.forEach(t => {
+      const wrap = $(`[data-tb="${t.index}"]`, m);
+      $("[data-addrow]", wrap).onclick = () => { tableRows[t.index].push(t.headers.map((hd, j) => /^(العدد|م|مسلسل|الرقم التسلسلي)$/.test(hd.trim()) ? String(tableRows[t.index].length + 1) : "")); renderRows(t); };
+      $("[data-keep]", wrap).onclick = () => { tableRows[t.index] = t.sample_rows.map(r => [...r]); renderRows(t); };
+      $("[data-paste]", wrap).onclick = () => modal("لصق صفوف من Excel", `<p class="small muted">انسخ الصفوف من Excel أو Word (بدون العناوين) والصقها هنا. الأعمدة بالترتيب: ${t.headers.map(esc).join(" | ")}</p><textarea class="in" id="ps-t" rows="10"></textarea><div class="row end mt"><button class="btn primary" id="ps-ok">إضافة</button></div>`, b => {
+        $("#ps-ok", b).onclick = () => { $("#ps-t", b).value.split(/\r?\n/).filter(l => l.trim()).forEach(l => tableRows[t.index].push(l.split("\t"))); closeModal(); renderRows(t); };
+      });
+      renderRows(t);
+    });
+    function applyExtract(r) {
+      let n = 0;
+      Object.entries(r.fields || {}).forEach(([k, v]) => { const el = $(`[data-fl="${CSS.escape(k)}"]`, m); if (el && v) { el.value = v; n++; } });
+      Object.entries(r.tables || {}).forEach(([k, rows]) => { if (tableRows[k] !== undefined) { tableRows[k] = rows; n += rows.length; renderRows(tables.find(t => String(t.index) === String(k))); } });
+      toast(n ? `استُخرجت ${n} قيمة — راجعها قبل الإنشاء` : "لم يُعثر على قيم مطابقة", n ? "ok" : "err");
+    }
+    $("#fm-ext").onclick = e => { e.currentTarget.dataset.busy = "يستخرج…"; busy(e.currentTarget, async () => applyExtract(await POST(`/forms/${form.id}/extract`, { text: $("#fm-src").value, ai: $("#fm-ext-ai").checked }))); };
+    $("#fm-extf").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { toast("يستخرج من الملف…"); applyExtract(await api("POST", `/forms/${form.id}/extract?name=${encodeURIComponent(f.name)}&ai=${$("#fm-ext-ai").checked ? 1 : 0}`, undefined, f)); } catch (er) { toast(er.message, "err"); } e.target.value = ""; };
+    $("#fm-go").onclick = e => busy(e.currentTarget, async () => {
+      const values = {}; $$("[data-fl]", m).forEach(i => { if (i.value.trim()) values[i.dataset.fl] = i.value.trim(); });
+      const tb = {}; tables.forEach(t => { if (tableRows[t.index].length) tb[t.index] = tableRows[t.index]; });
+      const r = await POST(`/forms/${form.id}/fill`, { values, tables: tb, title: $("#fm-title").value, pdf: !!($("#fm-pdf") && $("#fm-pdf").checked) });
+      $("#fm-out").innerHTML = fileCard(r.docx) + (r.pdf ? `<div class="mt">${fileCard(r.pdf)}</div>` : "") + (r.pdf_error ? `<div class="small" style="color:var(--danger)">${esc(r.pdf_error)}</div>` : "");
+      toast("أُنشئت المعاملة بنفس شكل الأصل", "ok");
+    });
+    if ($("#fm-orig")) $("#fm-orig").onclick = () => POST("/open", { path: form.file.path }).catch(er => toast(er.message, "err"));
+    $("#fm-edit").onclick = () => { review = { name: form.name, category: form.category, fields: form.fields, tables: form.tables, text: form.text, source: form.source, file_path: form.file_path }; renderReview(true); };
+    $("#fm-del").onclick = async () => { if (!confirm("حذف هذا النموذج؟")) return; await DEL("/forms/" + form.id); form = null; $("#fm-main").innerHTML = ""; loadList(); };
+  }
+  await loadList();
+  if (arg && arg.startsWith("item:")) {
+    $("#fm-main").innerHTML = `<div class="card empty"><span class="spin"></span><br>يحلل المستند…</div>`;
+    try { review = await POST("/forms/analyze_item", { item_id: +arg.slice(5), ai: false }); review.category = "letter"; renderReview(); }
+    catch (e) { $("#fm-main").innerHTML = `<div class="card empty" style="color:var(--danger)">${esc(e.message)}</div>`; }
+  } else if (arg) openForm(+arg);
 };
 
 /* ------------------------------------------------------------ briefings (إيجاز) */

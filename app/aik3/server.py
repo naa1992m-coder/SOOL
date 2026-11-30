@@ -11,7 +11,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import assistant, briefing, config, db, imaging, ingest, llm, office, winsys
+from . import assistant, briefing, config, db, forms, imaging, ingest, llm, office, winsys
 
 TOKEN = secrets.token_urlsafe(24)
 LAST_PING = [time.time()]
@@ -228,6 +228,156 @@ def api_logo_delete(h, second=""):
     if target.is_file():
         target.unlink()
     return {"ok": True}
+
+
+# ====================================================================== forms (النماذج)
+def _save_upload(h, sub="incoming") -> Path:
+    name = re.sub(r'[\\/:*?"<>|]+', "_", h.query.get("name") or "file")
+    data = h.body_bytes()
+    if not data:
+        raise ApiError("الملف فارغ.")
+    d = config.DATA_DIR / sub
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / (time.strftime("%Y%m%d-%H%M%S-") + name)
+    p.write_bytes(data)
+    return p
+
+
+def _analyze_file(src: Path, use_ai: bool) -> dict:
+    docx_path, how = forms.to_docx(src)
+    res = forms.analyze(docx_path, use_ai=use_ai)
+    res.update(file_path=str(docx_path), source=how, name=src.stem.split("-", 2)[-1] if "-" in src.stem else src.stem)
+    if how == "text":
+        res["note"] = "حُوّل الملف إلى مستند Word نصي (الترويسة والتنسيق تقريبيان). للحفاظ على الشكل تمامًا استخدم ملف Word الأصلي أو ثبّت Microsoft Word."
+    return res
+
+
+@route("GET", "/forms")
+def api_forms(h):
+    return {"forms": forms.list_forms(), "word": winsys.word_available()}
+
+
+@route("POST", "/forms/analyze")
+def api_forms_analyze(h):
+    src = _save_upload(h)
+    try:
+        return _analyze_file(src, h.query.get("ai", "1") == "1")
+    finally:
+        try:
+            src.unlink()
+        except OSError:
+            pass
+
+
+@route("POST", "/forms/analyze_item")
+def api_forms_analyze_item(h):
+    d = h.body_json()
+    it = db.get_item(int(d.get("item_id", 0)))
+    if not it or not it.get("file_path") or not Path(it["file_path"]).is_file():
+        raise ApiError("لا يوجد ملف أصلي لهذا العنصر.")
+    res = _analyze_file(Path(it["file_path"]), d.get("ai", True))
+    res["name"] = it["title"]
+    return res
+
+
+@route("POST", "/forms")
+def api_form_save(h):
+    d = h.body_json()
+    fp = Path(d.get("file_path", ""))
+    try:
+        fp.resolve().relative_to((config.DATA_DIR / "forms").resolve())
+    except ValueError:
+        raise ApiError("ملف النموذج غير صالح.")
+    if not fp.is_file():
+        raise ApiError("ملف النموذج غير موجود.")
+    fields = [f for f in d.get("fields", []) if (f.get("value") or "").strip() and (f.get("label") or "").strip()]
+    fid = forms.save_form(d.get("name") or "نموذج", str(fp), d.get("text", ""), fields, d.get("tables", []),
+                          d.get("category", ""), d.get("source", "docx"))
+    return {"id": fid}
+
+
+@route("GET", r"/forms/(\d+)")
+def api_form(h, fid):
+    f = forms.get_form(int(fid))
+    if not f:
+        raise ApiError("غير موجود.", 404)
+    f["file"] = file_info(Path(f["file_path"])) if Path(f["file_path"]).is_file() else None
+    return f
+
+
+@route("PUT", r"/forms/(\d+)")
+def api_form_update(h, fid):
+    d = h.body_json()
+    f = forms.get_form(int(fid))
+    if not f:
+        raise ApiError("غير موجود.", 404)
+    forms.save_form(d.get("name", f["name"]), f["file_path"], f["text"], d.get("fields", f["fields"]), d.get("tables", f["tables"]),
+                    d.get("category", f["category"]), f["source"], int(fid))
+    return {"ok": True}
+
+
+@route("DELETE", r"/forms/(\d+)")
+def api_form_delete(h, fid):
+    forms.delete_form(int(fid))
+    return {"ok": True}
+
+
+@route("POST", r"/forms/(\d+)/fill")
+def api_form_fill(h, fid):
+    d = h.body_json()
+    out = forms.fill(int(fid), d.get("values", {}), d.get("tables", {}), d.get("title", ""))
+    import docx as _docx
+    text = forms.doc_text(_docx.Document(str(out)))
+    iid = db.add_item(kind="letter", title=out.stem, content=text, source="النماذج", file_path=str(out),
+                      original_path=str(out), mime="docx", size=out.stat().st_size)
+    res = {"docx": file_info(out), "item": iid}
+    if d.get("pdf"):
+        try:
+            pdf = out.with_suffix(".pdf")
+            winsys.word_convert(str(out), str(pdf), "pdf")
+            res["pdf"] = file_info(pdf)
+        except Exception as e:
+            res["pdf_error"] = str(e)
+    return res
+
+
+@route("POST", r"/forms/(\d+)/extract")
+def api_form_extract(h, fid):
+    if h.query.get("name"):
+        src = _save_upload(h)
+        return forms.extract_values(int(fid), file_path=str(src), use_ai=h.query.get("ai", "1") == "1")
+    d = h.body_json()
+    text = d.get("text", "")
+    if d.get("item_id"):
+        it = db.get_item(int(d["item_id"]))
+        if it and it.get("file_path") and Path(it["file_path"]).is_file() and Path(it["file_path"]).suffix.lower() in (".docx", ".xlsx", ".xlsm", ".csv", ".pdf"):
+            return forms.extract_values(int(fid), text=(it or {}).get("content", ""), file_path=it["file_path"], use_ai=d.get("ai", True))
+        text = (it or {}).get("content", "")
+    if not text.strip():
+        raise ApiError("لا يوجد نص للاستخراج منه.")
+    return forms.extract_values(int(fid), text=text, use_ai=d.get("ai", True))
+
+
+@route("POST", r"/datasets/(\d+)/import_file")
+def api_dataset_import_file(h, ds_id):
+    """Fast & exact: rows straight from the tables of a Word / Excel / CSV / PDF file (no model)."""
+    ds = db.get_dataset(int(ds_id))
+    if not ds:
+        raise ApiError("غير موجود.", 404)
+    src = _save_upload(h)
+    try:
+        rows, info = forms.rows_for_columns(src, ds["columns"])
+    finally:
+        try:
+            src.unlink()
+        except OSError:
+            pass
+    if not rows:
+        raise ApiError("لم يُعثر على جدول بأعمدة مطابقة في الملف. تأكد أن عناوين الأعمدة مثل: " + "، ".join(ds["columns"]))
+    if h.query.get("save", "1") == "1":
+        for r in rows:
+            db.add_row(int(ds_id), r)
+    return {"rows": rows, "count": len(rows), "mapped": info["mapped"]}
 
 
 # ====================================================================== briefings (إيجاز)

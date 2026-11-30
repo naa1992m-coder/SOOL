@@ -214,6 +214,36 @@ def main():
     check("briefing -> pptx + pdf", out.get("pptx", {}).get("name", "").endswith(".pptx") and out.get("pdf", {}).get("name", "").endswith(".pdf") and out.get("slides", 0) >= 9, out)
     dup = call("POST", f"/briefings/{bid}/duplicate", {"keep_photos": False})
     check("briefing duplicate", call("GET", f"/briefings/{dup['id']}")["sections"][0]["photos"] == [], dup)
+    # ---- forms: an old transaction is reused with its exact format
+    import docx as _docx
+    od = _docx.Document()
+    for parts in (["بسم الله الرحمن الرحيم"], ["الموضوع: محضر اتصال"], ["الاسم : موسى بن يحيى ", "الشهراني"], ["الرقم : ٦٥٩"],
+                  ["الرتبة : جندي أول"], ["أنه في يوم (الاثنين) الموافق (١٤٤٧/١٢/", "٢٩هـ) تم الاتصال على المذكور."]):
+        para = od.add_paragraph()
+        for t in parts:
+            para.add_run(t)
+    tb = od.add_table(rows=2, cols=3)
+    for j, hd in enumerate(["الرتبة", "الرقم", "الاسم"]):
+        tb.cell(0, j).text = hd
+    for j, v in enumerate(["عريف", "١١١", "عمر سعد"]):
+        tb.cell(1, j).text = v
+    buf = io.BytesIO()
+    od.save(buf)
+    an = call("POST", "/forms/analyze?name=old.docx&ai=0", raw=buf.getvalue())
+    labels = {f["label"]: f["value"] for f in an.get("fields", [])}
+    check("form analyze fields", labels.get("الاسم") == "موسى بن يحيى الشهراني" and labels.get("الرقم") == "٦٥٩" and "اليوم" in labels, labels)
+    check("form analyze table", an.get("tables") and an["tables"][0]["headers"] == ["الرتبة", "الرقم", "الاسم"], an.get("tables"))
+    fid = call("POST", "/forms", {"name": "محضر قديم", "file_path": an["file_path"], "text": an["text"], "fields": an["fields"], "tables": an["tables"], "source": an["source"]})["id"]
+    ex = call("POST", f"/forms/{fid}/extract", {"text": "الاسم: فهد ناصر\nالرقم: 4455\nيوم (الثلاثاء) الموافق (1448/06/11هـ)", "ai": False})
+    check("form extract (rules)", ex["fields"].get("الاسم") == "فهد ناصر" and ex["fields"].get("الرقم") == "4455", ex)
+    out = call("POST", f"/forms/{fid}/fill", {"values": ex["fields"], "tables": {"0": [["رقيب", "222", "سالم علي"], ["جندي", "333", "ماجد عبدالله"]]}})
+    ftext = _docx.Document(out["docx"]["path"])
+    alltext = "\n".join(p.text for p in ftext.paragraphs) + "\n" + "\n".join(c.text for r in ftext.tables[0].rows for c in r.cells)
+    check("form fill keeps format + digits", "فهد ناصر" in alltext and "٤٤٥٥" in alltext and "١٤٤٨/٠٦/١١" in alltext and "الشهراني" not in alltext
+          and "ماجد عبدالله" in alltext and "٣٣٣" in alltext, alltext)
+    dsi = call("POST", "/datasets", {"name": "استيراد", "columns": ["الاسم", "الرتبة", "الرقم العسكري"]})["id"]
+    imp = call("POST", f"/datasets/{dsi}/import_file?name=k.docx", raw=open(out["docx"]["path"], "rb").read())
+    check("dataset import from Word table", imp.get("count") == 2 and imp["rows"][0]["الرقم العسكري"] == "٢٢٢", imp)
     b = call("POST", "/backup")
     check("backup", b.get("name", "").endswith(".zip"), b)
     st = call("GET", "/status")["stats"]
