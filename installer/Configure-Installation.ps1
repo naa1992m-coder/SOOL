@@ -31,14 +31,26 @@ try {
             throw 'اختر مجلد تطبيق مستقلًا للتثبيت (مثل C:\Program Files\AIK3).'
         }
     }
-    $running = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe' OR Name='llama-server.exe'" | Where-Object {
-        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($AppDirectory + '\', [StringComparison]::OrdinalIgnoreCase)
-    })
+    # Any process started from the app folder (the app itself, its engine, or an older AIK3 build)
+    # is ours: close it so its files can be replaced. Nothing outside the folder is touched.
+    function Get-AIK3Running {
+        @(Get-CimInstance Win32_Process | Where-Object {
+            $_.ExecutablePath -and $_.ExecutablePath.StartsWith($AppDirectory + '\', [StringComparison]::OrdinalIgnoreCase) -and
+            $_.Name -notlike 'uninstall*' -and $_.ProcessId -ne $PID
+        })
+    }
+    $running = Get-AIK3Running
+    if ($running.Count -gt 0) {
+        Write-AIK3Log ('closing running app processes: ' + (($running | ForEach-Object { $_.Name + '#' + $_.ProcessId }) -join ', '))
+        $running | ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch {} }
+        for ($i = 0; $i -lt 10 -and (Get-AIK3Running).Count -gt 0; $i++) { Start-Sleep -Milliseconds 500 }
+        $running = Get-AIK3Running
+    }
 
     if ($Stage -eq 'preflight') {
         if ($AppDirectory.Length -gt 150) { throw 'اختر مسار تثبيت أقصر.' }
         Test-AIK3Destination $AppDirectory
-        if ($running.Count -gt 0) { throw 'أغلق تطبيق ك3 قبل متابعة التثبيت.' }
+        if ($running.Count -gt 0) { throw ('تعذر إغلاق تطبيق ك3 العامل حاليًا (' + (($running | ForEach-Object { $_.Name }) -join '، ') + '). أعد تشغيل الجهاز ثم شغّل المثبّت.') }
         $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($AppDirectory))
         if ($drive.AvailableFreeSpace -lt 3GB) { throw 'المساحة الحرة غير كافية؛ يلزم 3 جيجابايت على الأقل.' }
         $null = New-Item -ItemType Directory -Path $AppDirectory -Force
@@ -54,10 +66,6 @@ try {
     }
 
     if ($Stage -eq 'uninstall') {
-        if ($running.Count -gt 0) {
-            $running | ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force } catch {} }
-            Start-Sleep -Seconds 2
-        }
         $kept = @(Remove-AIK3OwnedFiles $AppDirectory $manifest)
         foreach ($spec in Get-AIK3FirewallRules $AppDirectory) {
             $rule = Get-NetFirewallRule -Name $spec.Name -ErrorAction SilentlyContinue
@@ -70,7 +78,7 @@ try {
     }
 
     # ---------------- configure
-    if ($running.Count -gt 0) { throw 'أغلق تطبيق ك3 قبل إكمال التثبيت.' }
+    if ($running.Count -gt 0) { throw ('تعذر إغلاق تطبيق ك3 العامل حاليًا (' + (($running | ForEach-Object { $_.Name }) -join '، ') + '). أعد تشغيل الجهاز ثم شغّل المثبّت.') }
     Test-AIK3InstalledFiles $AppDirectory $manifest
     Write-AIK3Log 'AIK3_FILES_OK'
     $python = Join-Path $AppDirectory 'Python\python.exe'
