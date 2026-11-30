@@ -72,6 +72,10 @@ jobs:
           }
           Get-ChildItem "$env:PUBLIC\Desktop","C:\Users\Public\Desktop" -Filter *.lnk -ErrorAction SilentlyContinue | Select-Object Name
           Get-NetFirewallRule -Group 'AIK3 Offline' | Select-Object Name, Direction, Action, Enabled | Format-Table
+      - name: Show setup log
+        if: always()
+        shell: pwsh
+        run: Get-Content (Join-Path ([IO.Path]::GetTempPath()) 'AIK3-setup.log') -Encoding UTF8 -ErrorAction SilentlyContinue
       - name: Run app and end-to-end test (with firewall rules active)
         shell: pwsh
         run: |
