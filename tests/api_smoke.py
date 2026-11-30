@@ -1,0 +1,182 @@
+"""End-to-end smoke test against a running AIK3 server.
+
+Usage: python tests/api_smoke.py http://127.0.0.1:8765   (server started with a real model)
+"""
+import json
+import re
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+BASE = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8765"
+TOKEN = re.search(r'token: "([^"]+)"', urllib.request.urlopen(BASE + "/").read().decode()).group(1)
+FAILS = []
+
+
+def call(method, path, body=None, raw=None):
+    data, headers = None, {"X-Token": TOKEN}
+    if raw is not None:
+        data = raw
+    elif body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(BASE + "/api" + path, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=900) as r:
+            ctype = r.headers.get("Content-Type", "")
+            text = r.read().decode()
+    except urllib.error.HTTPError as e:
+        return {"error": e.read().decode()}
+    if ctype.startswith("text/event-stream"):
+        out, events = [], []
+        for block in text.split("\n\n"):
+            ev = re.search(r"^event: (\w+)", block, re.M)
+            dt = re.search(r"^data: (.*)$", block, re.M)
+            if ev and dt:
+                payload = json.loads(dt.group(1))
+                events.append((ev.group(1), payload))
+                if ev.group(1) == "token":
+                    out.append(payload["t"])
+        return {"text": "".join(out), "events": events}
+    return json.loads(text)
+
+
+def check(name, cond, info=""):
+    print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  -> {str(info)[:400]}"))
+    if not cond:
+        FAILS.append(name)
+
+
+def make_samples(d: Path):
+    import docx
+    import openpyxl
+    import pymupdf
+    from pptx import Presentation
+    doc = docx.Document()
+    doc.add_paragraph("عقد توريد أجهزة حاسب آلي بين شركة النور للتقنية ووزارة التعليم.")
+    doc.add_paragraph("قيمة العقد 250,000 ريال ومدة التوريد 60 يومًا من تاريخ التوقيع.")
+    t = doc.add_table(rows=2, cols=2)
+    t.cell(0, 0).text, t.cell(0, 1).text = "الصنف", "الكمية"
+    t.cell(1, 0).text, t.cell(1, 1).text = "حاسب محمول", "40"
+    doc.save(d / "عقد التوريد.docx")
+    prs = Presentation()
+    s = prs.slides.add_slide(prs.slide_layouts[1])
+    s.shapes.title.text = "خطة التدريب السنوية"
+    s.placeholders[1].text = "تدريب 120 موظفًا على الأنظمة الإلكترونية"
+    prs.save(d / "خطة التدريب.pptx")
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["الاسم", "الإدارة", "الجوال"])
+    ws.append(["محمد العتيبي", "المالية", "0551234567"])
+    wb.save(d / "الموظفين.xlsx")
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    page.insert_htmlbox(pymupdf.Rect(50, 50, 550, 300), "<p dir='rtl'>تعميم بشأن مواعيد الدوام الرسمي خلال شهر رمضان من الساعة العاشرة صباحًا حتى الثالثة عصرًا.</p>")
+    pdf.save(d / "تعميم الدوام.pdf")
+    (d / "ملاحظة.txt").write_text("رقم هاتف قسم الصيانة هو 4455 والمسؤول أ. فهد.", encoding="utf-8")
+
+
+def main():
+    t0 = time.time()
+    st = call("GET", "/status")
+    check("status", "engine" in st, st)
+    for _ in range(240):
+        if call("GET", "/status")["engine"]["status"] != "starting":
+            break
+        time.sleep(1)
+    check("engine ready", call("GET", "/status")["engine"]["status"] == "ready", call("GET", "/status"))
+
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        make_samples(d)
+        for f in sorted(d.iterdir()):
+            r = call("POST", "/import/upload?name=" + urllib.request.quote(f.name), raw=f.read_bytes())
+            check(f"import {f.suffix}", r.get("id") and r.get("chars", 0) > 10, r)
+        r = call("POST", "/import/upload?name=" + urllib.request.quote("عقد التوريد.docx"), raw=(d / "عقد التوريد.docx").read_bytes())
+        check("duplicate detection", r.get("duplicate"), r)
+        job = call("POST", "/import/folder", {"path": str(d), "recursive": True})
+        for _ in range(60):
+            j = call("GET", "/jobs/" + job["job"])
+            if j["status"] not in ("scanning", "importing"):
+                break
+            time.sleep(0.5)
+        check("folder import job", j["status"] == "done" and j["duplicates"] == 5, j)
+
+    hits = call("GET", "/items?q=" + urllib.request.quote("العقد"))
+    check("arabic search with prefix/normalisation", any("عقد" in h["title"] for h in hits), hits)
+    hits = call("GET", "/items?q=" + urllib.request.quote("رمضان"))
+    check("search pdf content", any("تعميم" in h["title"] for h in hits), hits)
+
+    call("POST", "/facts", {"text": "اسم مدير الإدارة هو أ. سعد العتيبي"})
+    check("facts", len(call("GET", "/facts")) >= 1)
+
+    cid = call("POST", "/chats")["id"]
+    r = call("POST", f"/chats/{cid}/send", {"text": "كم قيمة عقد توريد الحاسبات ومدته؟"})
+    check("chat grounded answer", ("250" in r["text"] or "٢٥٠" in r["text"]), r["text"])
+    print("   answer:", r["text"][:300].replace("\n", " "))
+    r = call("POST", f"/chats/{cid}/send", {"text": "/وورد اكتب ملخصًا قصيرًا لخطة التدريب السنوية"})
+    done = [p for e, p in r["events"] if e == "done"]
+    check("chat -> word file", done and done[0].get("file") and done[0]["file"]["name"].endswith(".docx"), r["events"][-2:])
+    r = call("POST", f"/chats/{cid}/send", {"text": "/اكسل جدول فيه ثلاث إدارات وعدد موظفي كل إدارة"})
+    done = [p for e, p in r["events"] if e == "done"]
+    check("chat -> excel file", done and done[0].get("file") and done[0]["file"]["name"].endswith(".xlsx"), r)
+    r = call("POST", f"/chats/{cid}/send", {"text": "/تذكر أن رقم الصادر يبدأ بـ 47/"})
+    check("remember command", "الذاكرة" in r["text"], r)
+
+    tpls = call("GET", "/templates")
+    check("templates seeded", len(tpls) >= 10, len(tpls))
+    leave = next(t for t in tpls if t["name"] == "طلب إجازة")
+    r = call("POST", "/letters/draft", {"template_id": leave["id"], "fields": {"اسم الموظف": "خالد الحربي", "نوع الإجازة": "اعتيادية", "من تاريخ": "1448/01/10", "إلى تاريخ": "1448/01/20"}})
+    check("letter draft", "خالد" in r["text"] and len(r["text"]) > 150, r["text"][:300])
+    print("   letter:", r["text"][:400].replace("\n", " | "))
+    letter = r["text"]
+    s = call("POST", "/letters/save", {"text": letter, "title": "طلب إجازة - خالد", "template": "طلب إجازة", "approve": True, "instruction": "اسم الموظف: خالد"})
+    check("letter save docx + approve", s.get("file") and s["file"]["name"].endswith(".docx"), s)
+    r = call("POST", "/letters/draft", {"template_id": leave["id"], "fields": {"اسم الموظف": "سارة القحطاني", "نوع الإجازة": "اضطرارية"}})
+    meta = [p for e, p in r["events"] if e == "meta"]
+    check("learning: approved example reused", meta and meta[0]["examples"] >= 1, meta)
+    r = call("POST", "/text/improve", {"text": letter, "instruction": "اجعله أقصر"})
+    check("improve text", len(r["text"]) > 50, r["text"][:200])
+
+    ds = call("POST", "/datasets", {"name": "سجل المراجعين", "columns": ["الاسم", "رقم الجوال", "الجهة"]})["id"]
+    text = "راجعنا اليوم أحمد سالم الغامدي من شركة الأفق وجواله 0501112233، كما حضرت نورة عبدالله من وزارة الصحة ورقمها 0559998877."
+    r = call("POST", f"/datasets/{ds}/extract", {"text": text})
+    rows = r.get("rows", [])
+    check("data extraction", len(rows) == 2 and any("0501112233" in x.get("رقم الجوال", "") for x in rows), r)
+    print("   rows:", rows)
+    call("POST", f"/datasets/{ds}/rows", {"rows": rows, "learn": True, "source_text": text})
+    f = call("POST", f"/datasets/{ds}/export")
+    check("dataset export xlsx", f.get("name", "").endswith(".xlsx"), f)
+
+    r = call("POST", "/docs/slides", {"title": "التحول الرقمي", "text": "أهداف التحول الرقمي في الإدارة: أتمتة المعاملات، تقليل الورق، تدريب الموظفين، قياس الأداء", "n": 4})
+    check("slides ai -> pptx", r.get("name", "").endswith(".pptx") and len(r["deck"]["slides"]) >= 2, r)
+    r = call("POST", "/docs/table", {"text": "المبيعات: يناير 100، فبراير 150، مارس 90"})
+    check("table ai", r.get("columns") and r.get("rows"), r)
+    r = call("POST", "/docs/table", {"title": "اختبار", "columns": ["أ", "ب"], "rows": [["1", "٢"]]})
+    check("table -> xlsx", r.get("name", "").endswith(".xlsx"), r)
+    r = call("POST", "/export", {"format": "letter", "title": "خطاب", "text": "الموضوع: اختبار\n\nالسلام عليكم ورحمة الله وبركاته\n\nنص الخطاب."})
+    check("export letter", r.get("name", "").endswith(".docx"), r)
+
+    r = call("POST", "/images/design", {"prompt": "إعلان ورشة عمل عن مهارات القيادة يوم الأحد", "size": "square"})
+    check("design ai -> png", r.get("name", "").endswith(".png"), r)
+    r = call("POST", "/images/design", {"spec": {"title": "شهادة شكر وتقدير", "subtitle": "أ. خالد الحربي", "body": "تقديرًا لجهوده", "style": "certificate", "color1": "#14345c", "color2": "#14345c", "accent": "#c9a227"}, "size": "a4l"})
+    check("certificate", r.get("name", "").endswith(".png"), r)
+    cert = r
+    r = call("POST", "/images/chart", {"title": "المعاملات", "kind": "bar", "labels": ["محرم", "صفر"], "values": ["120", "٩٥"]})
+    check("chart", r.get("name", "").endswith(".png"), r)
+    r = call("POST", "/images/process", {"path": cert["path"], "op": "scan_enhance", "params": {"bw": True}})
+    check("image process", r.get("name", "").endswith(".png"), r)
+    r = call("POST", "/images/pdf", {"paths": [cert["path"]], "title": "اختبار"})
+    check("images -> pdf", r.get("name", "").endswith(".pdf"), r)
+    b = call("POST", "/backup")
+    check("backup", b.get("name", "").endswith(".zip"), b)
+    st = call("GET", "/status")["stats"]
+    check("stats", st["items"] >= 10 and st["examples"] >= 2, st)
+    print(f"\n{len(FAILS)} failures in {time.time() - t0:.0f}s", FAILS)
+    sys.exit(1 if FAILS else 0)
+
+
+if __name__ == "__main__":
+    main()

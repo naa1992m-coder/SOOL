@@ -1,0 +1,96 @@
+name: Build and test Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths: ["app/**", "installer/**", "tests/**", ".github/workflows/windows-installer.yml"]
+
+permissions:
+  contents: read
+
+env:
+  LLAMA_CPP_COMMIT: c2d2fc6a1066f773b57ff63d4aaec32132240186
+  PYTHON_NUGET: "3.12.10"
+  MODEL_URL: https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf
+  MODEL_SHA256: aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y nsis mingw-w64 cmake unzip
+      - name: Build llama-server.exe
+        run: |
+          mkdir llama && cd llama && git init -q && git remote add origin https://github.com/ggml-org/llama.cpp
+          git fetch -q --depth 1 origin "$LLAMA_CPP_COMMIT" && git checkout -q FETCH_HEAD && cd ..
+          installer/build-engine.sh llama llama/build-win
+      - name: Download Python, wheels and model
+        run: |
+          mkdir -p dl wheels model
+          curl -sSfL -o dl/python.nupkg "https://api.nuget.org/v3-flatcontainer/python/$PYTHON_NUGET/python.$PYTHON_NUGET.nupkg"
+          pip download --no-deps --only-binary=:all: --platform win_amd64 --python-version 3.12 --implementation cp --abi cp312 --abi abi3 --abi none -d wheels \
+            pymupdf python-docx python-pptx openpyxl pillow arabic-reshaper python-bidi lxml typing_extensions XlsxWriter et-xmlfile
+          curl -sSfL --retry 4 -o model/model.gguf "$MODEL_URL"
+          echo "$MODEL_SHA256  model/model.gguf" | sha256sum -c -
+          mv model/model.gguf model/Qwen3.5-2B-Q4_K_M.gguf
+      - name: Build installer
+        run: |
+          pip install --quiet pillow arabic-reshaper python-bidi
+          PY_NUPKG=$PWD/dl/python.nupkg WHEELS=$PWD/wheels ENGINE=$PWD/llama/build-win/bin \
+          MODEL=$PWD/model/Qwen3.5-2B-Q4_K_M.gguf OUT=$PWD/aik3-build/out installer/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AIK3-Setup
+          path: aik3-build/out/AIK3-Setup-*.exe*
+          compression-level: 0
+          retention-days: 7
+
+  test-windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: AIK3-Setup
+          path: setup
+      - name: Silent install
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem setup -Filter 'AIK3-Setup-*.exe' | Select-Object -First 1
+          $p = Start-Process $exe.FullName -ArgumentList '/S' -Wait -PassThru
+          "installer exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "installer failed" }
+          $dir = 'C:\Program Files\AIK3'
+          foreach ($f in 'Python\pythonw.exe','runtime\llama\llama-server.exe','app\app.py','manifest.json','uninstall.exe') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "missing $f" }
+          }
+          Get-ChildItem "$env:PUBLIC\Desktop","C:\Users\Public\Desktop" -Filter *.lnk -ErrorAction SilentlyContinue | Select-Object Name
+          Get-NetFirewallRule -Group 'AIK3 Offline' | Select-Object Name, Direction, Action, Enabled | Format-Table
+      - name: Run app and end-to-end test (with firewall rules active)
+        shell: pwsh
+        run: |
+          $dir = 'C:\Program Files\AIK3'
+          $env:AIK3_DATA = "$env:RUNNER_TEMP\aik3data"
+          $env:AIK3_OUTPUT = "$env:RUNNER_TEMP\aik3out"
+          $app = Start-Process "$dir\Python\python.exe" -ArgumentList '-B','-E','-s',"`"$dir\app\app.py`"",'--no-window','--port','8765' -PassThru
+          Start-Sleep 5
+          & "$dir\Python\python.exe" -B -E -s -X utf8 tests\api_smoke.py http://127.0.0.1:8765
+          $code = $LASTEXITCODE
+          Get-Content "$env:AIK3_DATA\logs\app.log" -ErrorAction SilentlyContinue | Select-Object -Last 40
+          Get-Content "$env:AIK3_DATA\logs\engine.log" -ErrorAction SilentlyContinue | Select-Object -Last 25
+          Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+          Get-Process llama-server -ErrorAction SilentlyContinue | Stop-Process -Force
+          if ($code -ne 0) { throw "smoke test failed" }
+      - name: Silent uninstall
+        shell: pwsh
+        run: |
+          $p = Start-Process 'C:\Program Files\AIK3\uninstall.exe' -ArgumentList '/S','_?=C:\Program Files\AIK3' -Wait -PassThru
+          "uninstaller exit code: $($p.ExitCode)"
+          if (Test-Path 'C:\Program Files\AIK3\runtime') { throw "files left behind" }
+          if (Get-NetFirewallRule -Group 'AIK3 Offline' -ErrorAction SilentlyContinue) { throw "firewall rules left behind" }

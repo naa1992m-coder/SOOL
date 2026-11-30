@@ -1,0 +1,240 @@
+"""Prompt building: memory, library grounding, learned examples and structured outputs."""
+import datetime
+import re
+
+from . import db, llm
+
+BASE_SYSTEM = (
+    "أنت «ك3»، مساعد عمل ذكي يعمل محليًا على جهاز المستخدم دون إنترنت. "
+    "تتقن العربية الفصحى وصياغة الخطابات والمعاملات الرسمية وإدخال البيانات وتنظيمها وتنفيذ الأوامر بدقة. "
+    "أجب بإيجاز ووضوح وبالعربية ما لم يُطلب غير ذلك. "
+    "إذا أُعطيت مقتطفات من مكتبة المستخدم فاعتمد عليها واذكر عنوان المصدر، ولا تختلق معلومات غير موجودة. "
+    "إذا نقصت معلومة ضرورية فاتركها بين قوسين مربعين مثل [التاريخ] بدل اختراعها."
+)
+
+
+def org_block() -> str:
+    s = db.all_settings()
+    parts = []
+    for key, label in (("org_name", "الجهة"), ("org_unit", "الإدارة"), ("signer_name", "اسم الموقّع"),
+                       ("signer_title", "منصب الموقّع"), ("city", "المدينة")):
+        if s.get(key):
+            parts.append(f"{label}: {s[key]}")
+    return "\n".join(parts)
+
+
+def system_prompt(extra: str = "") -> str:
+    parts = [BASE_SYSTEM, "تاريخ اليوم: " + datetime.date.today().strftime("%Y-%m-%d")]
+    org = org_block()
+    if org:
+        parts.append("بيانات جهة العمل:\n" + org)
+    facts = db.list_facts()
+    if facts:
+        parts.append("معلومات دائمة يجب مراعاتها (ذاكرة المستخدم):\n" + "\n".join("- " + f["text"] for f in facts[-40:]))
+    if extra:
+        parts.append(extra)
+    return "\n\n".join(parts)
+
+
+def _context_block(sources: list[dict]) -> str:
+    if not sources:
+        return ""
+    lines = ["مقتطفات من مكتبة المستخدم (استخدمها عند الحاجة):"]
+    for i, s in enumerate(sources, 1):
+        lines.append(f"[{i}] «{s['title']}»:\n{s['text']}")
+    return "\n\n".join(lines)
+
+
+# ------------------------------------------------------------------ commands / intents
+COMMANDS = {
+    "word": ("/وورد", "/word"),
+    "pptx": ("/عرض", "/باوربوينت", "/pptx"),
+    "xlsx": ("/اكسل", "/إكسل", "/excel"),
+    "remember": ("/تذكر", "/احفظ_معلومة"),
+    "search": ("/بحث", "/search"),
+    "save": ("/احفظ", "/save"),
+    "image": ("/صورة", "/تصميم"),
+}
+
+_INTENT_PATTERNS = [
+    ("pptx", re.compile(r"(باور\s?بوينت|بوربوينت|عرض\s+تقديمي|شرائح|pptx|powerpoint)", re.I)),
+    ("xlsx", re.compile(r"(إكسل|اكسل|اكسيل|excel|xlsx|جدول\s+بيانات)", re.I)),
+    ("word", re.compile(r"(وورد|ورد\b|word|docx|ملف\s+نصي)", re.I)),
+    ("image", re.compile(r"(صمم|صمّم|تصميم|بطاقة|بوستر|ملصق|شهادة\s+تقدير|صورة)", re.I)),
+]
+
+
+def parse_command(text: str) -> tuple[str | None, str]:
+    t = text.strip()
+    for cmd, aliases in COMMANDS.items():
+        for a in aliases:
+            if t == a or t.startswith(a + " "):
+                return cmd, t[len(a):].strip()
+    return None, text
+
+
+def detect_intent(text: str) -> str | None:
+    if not re.search(r"(اعمل|سوّ|سو|أنشئ|انشئ|اصنع|جهز|جهّز|حول|حوّل|صدّر|صدر|اكتب|اعد|أعد|ابغى|أبغى|ابي|أريد|اريد|make|create)", text, re.I):
+        return None
+    for name, pat in _INTENT_PATTERNS:
+        if pat.search(text):
+            return name
+    return None
+
+
+# ------------------------------------------------------------------ chat
+def build_chat(chat_id: int, user_text: str, use_library: bool = True, item_ids: list[int] | None = None,
+               intent: str | None = None):
+    sources = db.retrieve_context(user_text, item_ids=item_ids) if (use_library or item_ids) else []
+    extra = ""
+    if intent == "word":
+        extra = "المستخدم يريد مستندًا: اكتب المحتوى كاملًا ومنظمًا بعناوين (#) وبنود (-) جاهزًا للحفظ في ملف وورد، دون مقدمات."
+    elif intent == "pptx":
+        extra = "المستخدم يريد عرضًا تقديميًا: اكتب محتوى الشرائح بعناوين واضحة (#) وتحت كل عنوان 3 إلى 5 نقاط قصيرة (-)."
+    elif intent == "xlsx":
+        extra = "المستخدم يريد جدول إكسل: قدّم البيانات في جدول Markdown واضح بأعمدة مسماة."
+    examples = db.best_examples("chat", user_text, k=1)
+    if examples:
+        extra += "\n\nمثال معتمد سابقًا من المستخدم على الأسلوب المفضل:\nالطلب: %s\nالرد: %s" % (
+            examples[0]["instruction"][:600], examples[0]["output"][:1500])
+    msgs = [{"role": "system", "content": system_prompt(extra)}]
+    history = db.chat_messages(chat_id)[-10:]
+    for m in history:
+        if m["role"] in ("user", "assistant"):
+            msgs.append({"role": m["role"], "content": m["content"][:4000]})
+    ctx = _context_block(sources)
+    content = (ctx + "\n\n---\nسؤال/طلب المستخدم:\n" + user_text) if ctx else user_text
+    msgs.append({"role": "user", "content": content})
+    return msgs, sources
+
+
+def chat_title(text: str) -> str:
+    t = re.sub(r"\s+", " ", text).strip()
+    return (t[:48] + "…") if len(t) > 50 else (t or "محادثة جديدة")
+
+
+# ------------------------------------------------------------------ letters & transactions
+def letter_messages(template: dict, fields: dict, notes: str = "", tone: str = "رسمي", length: str = "متوسط"):
+    cat = template.get("category") or "letter"
+    query = template["name"] + " " + " ".join(str(v) for v in fields.values()) + " " + notes
+    examples = db.best_examples("letter:" + template["name"], query, k=2) or db.best_examples(cat, query, k=2)
+    guide = template.get("body") or ""
+    sys = system_prompt("مهمتك الآن: صياغة «%s». %s\nالنبرة: %s. الطول: %s." % (template["name"], guide, tone, length))
+    msgs = [{"role": "system", "content": sys}]
+    for ex in examples:
+        msgs.append({"role": "user", "content": "اكتب «%s» بالبيانات التالية:\n%s" % (template["name"], ex["instruction"])})
+        msgs.append({"role": "assistant", "content": ex["output"]})
+    data = "\n".join(f"- {k}: {v}" for k, v in fields.items() if str(v).strip())
+    if notes.strip():
+        data += "\n- ملاحظات إضافية: " + notes.strip()
+    msgs.append({"role": "user", "content": "اكتب «%s» بالبيانات التالية:\n%s" % (template["name"], data or "(لا توجد بيانات؛ استخدم حقولًا بين أقواس مربعة)")})
+    return msgs, examples, data
+
+
+def improve_messages(text: str, instruction: str):
+    sys = system_prompt("مهمتك: تعديل النص حسب تعليمات المستخدم مع الحفاظ على المعنى والصيغة الرسمية. أعد النص المعدل فقط.")
+    return [{"role": "system", "content": sys},
+            {"role": "user", "content": "التعليمات: %s\n\nالنص:\n%s" % (instruction, text)}]
+
+
+# ------------------------------------------------------------------ structured outputs
+SLIDES_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "subtitle": {"type": "string"},
+        "slides": {"type": "array", "minItems": 1, "maxItems": 15, "items": {
+            "type": "object",
+            "properties": {"title": {"type": "string"},
+                           "bullets": {"type": "array", "items": {"type": "string"}, "maxItems": 7},
+                           "notes": {"type": "string"}},
+            "required": ["title", "bullets"]}},
+    },
+    "required": ["title", "slides"],
+}
+
+TABLE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "columns": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 20},
+        "rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}, "maxItems": 200},
+    },
+    "required": ["title", "columns", "rows"],
+}
+
+DESIGN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "subtitle": {"type": "string"},
+        "body": {"type": "string"},
+        "footer": {"type": "string"},
+        "color1": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"},
+        "color2": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"},
+        "accent": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"},
+        "style": {"type": "string", "enum": ["gradient", "solid", "frame", "split", "certificate"]},
+        "icon": {"type": "string", "enum": ["none", "star", "check", "calendar", "megaphone", "document", "heart", "trophy"]},
+    },
+    "required": ["title", "color1", "color2", "accent", "style"],
+}
+
+
+def slides_from(text: str, n: int = 6) -> dict:
+    msgs = [{"role": "system", "content": system_prompt("حوّل المحتوى إلى عرض تقديمي احترافي بالعربية. كل شريحة: عنوان قصير و3-5 نقاط موجزة.")},
+            {"role": "user", "content": "أنشئ عرضًا من حوالي %d شرائح عن/من المحتوى التالي:\n%s" % (n, text[:6000])}]
+    return llm.complete_json(msgs, SLIDES_SCHEMA, max_tokens=2500)
+
+
+def table_from(text: str) -> dict:
+    msgs = [{"role": "system", "content": system_prompt("حوّل المحتوى إلى جدول بيانات منظم. استخرج القيم كما هي دون اختراع. كل صف بعدد الأعمدة نفسه.")},
+            {"role": "user", "content": "أنشئ جدولًا من:\n" + text[:6000]}]
+    data = llm.complete_json(msgs, TABLE_SCHEMA, max_tokens=3000)
+    ncol = len(data.get("columns") or [])
+    data["rows"] = [(list(r) + [""] * ncol)[:ncol] for r in data.get("rows", [])]
+    return data
+
+
+def design_from(prompt: str) -> dict:
+    msgs = [{"role": "system", "content": system_prompt(
+        "أنت مصمم جرافيك. حوّل وصف المستخدم إلى مواصفات تصميم: نص عنوان قصير وجذاب، عنوان فرعي، نص قصير، ألوان متناسقة بصيغة HEX، ونمط.")},
+            {"role": "user", "content": prompt[:2000]}]
+    return llm.complete_json(msgs, DESIGN_SCHEMA, max_tokens=600)
+
+
+def extract_rows(dataset: dict, text: str) -> list[dict]:
+    cols = dataset["columns"]
+    schema = {
+        "type": "object",
+        "properties": {"rows": {"type": "array", "maxItems": 100, "items": {
+            "type": "object", "properties": {c: {"type": "string"} for c in cols}, "required": cols}}},
+        "required": ["rows"],
+    }
+    examples = db.best_examples("data:%d" % dataset["id"], text, k=2)
+    guide = ("استخرج السجلات من النص إلى الأعمدة: %s. انسخ القيم كما وردت (الأسماء والأرقام والتواريخ) دون تخمين؛ "
+             "اترك الحقل فارغًا إذا لم يوجد. سجل واحد لكل شخص/عنصر." % "، ".join(cols))
+    if dataset.get("instructions"):
+        guide += "\nتعليمات إضافية: " + dataset["instructions"]
+    msgs = [{"role": "system", "content": system_prompt(guide)}]
+    for ex in examples:
+        msgs.append({"role": "user", "content": ex["instruction"][:3000]})
+        msgs.append({"role": "assistant", "content": ex["output"][:3000]})
+    msgs.append({"role": "user", "content": text[:8000]})
+    data = llm.complete_json(msgs, schema, max_tokens=3000)
+    rows = []
+    for r in data.get("rows", []):
+        row = {c: str(r.get(c, "") or "").strip() for c in cols}
+        if any(row.values()):
+            rows.append(row)
+    return rows
+
+
+def summarize_messages(title: str, text: str, mode: str = "summary"):
+    tasks = {
+        "summary": "لخّص المستند في نقاط رئيسية واضحة ثم خلاصة في سطرين.",
+        "actions": "استخرج المطلوب والإجراءات والمواعيد والمسؤوليات من المستند في بنود.",
+        "reply": "اقترح ردًا رسميًا مناسبًا على هذا المستند/الخطاب.",
+        "fields": "استخرج البيانات الأساسية (الأسماء، الأرقام، التواريخ، الجهات، المبالغ) في قائمة منظمة.",
+    }
+    return [{"role": "system", "content": system_prompt(tasks.get(mode, tasks["summary"]))},
+            {"role": "user", "content": "المستند «%s»:\n%s" % (title, text[:9000])}]
