@@ -68,6 +68,13 @@ function Test-AIK3EngineVersion {
     } finally {$process.Dispose()}
 }
 
+function Test-AIK3Avx2 {
+    if (-not ('AIK3Native.Cpu' -as [type])) {
+        Add-Type -Namespace 'AIK3Native' -Name 'Cpu' -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool IsProcessorFeaturePresent(uint feature);'
+    }
+    return [AIK3Native.Cpu]::IsProcessorFeaturePresent(40)   # PF_AVX2_INSTRUCTIONS_AVAILABLE
+}
+
 function Assert-AIK3PlainPath {
     param([string]$Path)
     $current = [IO.Path]::GetFullPath($Path)
@@ -117,7 +124,7 @@ function Get-AIK3FirewallRules {
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $id = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($Directory).ToLowerInvariant()))).Replace('-','').Substring(0,12) }
     finally { $sha.Dispose() }
-    foreach ($program in @(@('Python','Python/python.exe'),@('PythonW','Python/pythonw.exe'),@('Model','runtime/llama/llama-server.exe'))) {
+    foreach ($program in @(@('Python','Python/python.exe'),@('PythonW','Python/pythonw.exe'),@('Model','runtime/llama/llama-server.exe'),@('ModelAvx','runtime/llama/llama-server-avx.exe'))) {
         foreach ($direction in @('Inbound','Outbound')) {
             [pscustomobject]@{Name=('AIK3-'+$id+'-'+$program[0]+'-'+$direction);Program=(Join-Path $Directory $program[1]);Direction=$direction}
         }

@@ -62,9 +62,29 @@ def find_engine() -> Path | None:
     env = os.environ.get("AIK3_ENGINE")
     if env and Path(env).is_file():
         return Path(env)
-    name = "llama-server.exe" if IS_WINDOWS else "llama-server"
-    cand = INSTALL_DIR / "runtime" / "llama" / name
-    return cand if cand.is_file() else None
+    base = INSTALL_DIR / "runtime" / "llama"
+    if IS_WINDOWS:
+        names = ["llama-server.exe", "llama-server-avx.exe"]
+        if not cpu_has_avx2():
+            names.reverse()
+    else:
+        names = ["llama-server"]
+    for name in names:
+        cand = base / name
+        if cand.is_file():
+            return cand
+    return None
+
+
+def cpu_has_avx2() -> bool:
+    """Windows: PF_AVX2_INSTRUCTIONS_AVAILABLE (40). Elsewhere assume the native build."""
+    if not IS_WINDOWS:
+        return True
+    try:
+        import ctypes
+        return bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(40))
+    except Exception:
+        return False
 
 
 def find_model() -> Path | None:

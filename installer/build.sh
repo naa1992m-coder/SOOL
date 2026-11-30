@@ -5,7 +5,7 @@
 #   PY_NUPKG   NuGet "python" 3.12 x64 package (.nupkg)
 #   WHEELS     folder with win_amd64 / py3 wheels
 #   ENGINE     folder with the Windows llama-server.exe build (+ DLLs)
-#   MINGW_DLLS space-separated MinGW runtime DLLs needed by the engine
+#   MINGW_DLLS optional extra DLLs to ship next to the engine
 #   MODEL      the .gguf model to bundle
 #   OUT        output folder
 set -euo pipefail
@@ -13,8 +13,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 PY_NUPKG="${PY_NUPKG:-/home/user/aik3-build/dl/python.nupkg}"
 WHEELS="${WHEELS:-/home/user/aik3-build/wheels}"
-ENGINE="${ENGINE:-/home/user/ggml-org/llama.cpp/build-win/bin}"
-MINGW_DLLS="${MINGW_DLLS:-/usr/lib/gcc/x86_64-w64-mingw32/13-posix/libstdc++-6.dll /usr/lib/gcc/x86_64-w64-mingw32/13-posix/libgcc_s_seh-1.dll /usr/x86_64-w64-mingw32/lib/libwinpthread-1.dll}"
+ENGINE="${ENGINE:-/home/user/aik3-build/engine-static/bin}"
+MINGW_DLLS="${MINGW_DLLS:-}"   # engines are linked statically; extra runtime DLLs only if a build needs them
 MODEL="${MODEL:-/home/user/aik3-build/model/Qwen3.5-2B-Q4_K_M.gguf}"
 OUT="${OUT:-/home/user/aik3-build/out}"
 VERSION="$(python3 -c "import sys; sys.path.insert(0,'$ROOT/app'); from aik3.config import VERSION; print(VERSION)")"
@@ -51,8 +51,9 @@ rm -rf -- "$SP/pymupdf4llm"
 find "$SP" -name '__pycache__' -type d -prune -exec rm -r -- {} +
 
 echo "== Engine"
-cp "$ENGINE"/llama-server.exe "$ENGINE"/*.dll "$STAGE/runtime/llama/"
-for d in $MINGW_DLLS; do cp "$d" "$STAGE/runtime/llama/"; done
+cp "$ENGINE"/llama-server*.exe "$STAGE/runtime/llama/"
+for d in "$ENGINE"/*.dll $MINGW_DLLS; do [ -e "$d" ] && cp "$d" "$STAGE/runtime/llama/"; done
+[ -e "$STAGE/runtime/llama/llama-server.exe" ] && [ -e "$STAGE/runtime/llama/llama-server-avx.exe" ] || { echo "engine executables missing"; exit 1; }
 
 echo "== App"
 cp -r "$ROOT/app" "$STAGE/app"

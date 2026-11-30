@@ -81,8 +81,11 @@ try {
     $ErrorActionPreference = 'Stop'
     if ($probeCode -ne 0 -or ($probe -join "`n") -notmatch 'AIK3_RUNTIME_OK') { throw ("لم تجتز بيئة التشغيل المحلية فحص المكتبات.`n" + ($probe -join "`n")) }
     Write-AIK3Log 'AIK3_RUNTIME_OK'
-    $engine = Join-Path $AppDirectory 'runtime\llama\llama-server.exe'
-    $null = Test-AIK3EngineVersion -Executable $engine
+    $avx2 = $false
+    try { $avx2 = Test-AIK3Avx2 } catch { $avx2 = $false }
+    $engineName = if ($avx2) { 'llama-server.exe' } else { 'llama-server-avx.exe' }
+    Write-AIK3Log ('engine: ' + $engineName + '; avx2=' + $avx2)
+    $null = Test-AIK3EngineVersion -Executable (Join-Path $AppDirectory ('runtime\llama\' + $engineName))
     Write-AIK3Log 'AIK3_ENGINE_OK'
 
     # Offline isolation: block the app's processes from reaching any address except loopback.

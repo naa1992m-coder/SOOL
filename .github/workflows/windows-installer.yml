@@ -27,7 +27,7 @@ jobs:
         run: |
           mkdir llama && cd llama && git init -q && git remote add origin https://github.com/ggml-org/llama.cpp
           git fetch -q --depth 1 origin "$LLAMA_CPP_COMMIT" && git checkout -q FETCH_HEAD && cd ..
-          installer/build-engine.sh llama llama/build-win
+          installer/build-engine.sh llama "$PWD/engine/bin"
       - name: Download Python, wheels and model
         run: |
           mkdir -p dl wheels model
@@ -40,8 +40,13 @@ jobs:
       - name: Build installer
         run: |
           pip install --quiet pillow arabic-reshaper python-bidi
-          PY_NUPKG=$PWD/dl/python.nupkg WHEELS=$PWD/wheels ENGINE=$PWD/llama/build-win/bin \
+          PY_NUPKG=$PWD/dl/python.nupkg WHEELS=$PWD/wheels ENGINE=$PWD/engine/bin \
           MODEL=$PWD/model/Qwen3.5-2B-Q4_K_M.gguf OUT=$PWD/aik3-build/out installer/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine
+          path: engine/bin/*.exe
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: AIK3-Setup
@@ -59,6 +64,26 @@ jobs:
         with:
           name: AIK3-Setup
           path: setup
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine
+          path: engine
+      - name: Engine self-check (before install)
+        shell: pwsh
+        run: |
+          Add-Type -Namespace 'AIK3Native' -Name 'Cpu' -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool IsProcessorFeaturePresent(uint feature);'
+          "CPU: $((Get-CimInstance Win32_Processor).Name); AVX2=$([AIK3Native.Cpu]::IsProcessorFeaturePresent(40))"
+          $bad = 0
+          foreach ($exe in Get-ChildItem engine -Filter *.exe) {
+            $psi = [Diagnostics.ProcessStartInfo]::new($exe.FullName, '--version')
+            $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $p = [Diagnostics.Process]::Start($psi)
+            $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
+            if (-not $p.WaitForExit(30000)) { $p.Kill(); "$($exe.Name): HUNG"; $bad++ }
+            else { "$($exe.Name): exit $($p.ExitCode)"; $o.Result; $e.Result; if ($p.ExitCode -ne 0) { $bad++ } }
+          }
+          Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error'} -MaxEvents 3 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
+          if ($bad) { throw "engine self-check failed" }
       - name: Silent install
         shell: pwsh
         run: |
