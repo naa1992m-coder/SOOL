@@ -1,0 +1,12 @@
+ك3 (AIK3) — © 2026 ناصر مشيخي — جميع الحقوق محفوظة.
+
+AIK3 bundles the following third-party components:
+
+- Python 3.12 (PSF License) — https://www.python.org
+- llama.cpp / ggml (MIT License) — https://github.com/ggml-org/llama.cpp
+- Qwen3.5-2B model, GGUF quantisation (Apache License 2.0) — Qwen team, Alibaba Cloud; quantised by Unsloth
+- PyMuPDF (AGPL-3.0 or commercial license from Artifex) — https://pymupdf.readthedocs.io
+- python-docx (MIT), python-pptx (MIT), openpyxl (MIT), XlsxWriter (BSD-2), et-xmlfile (MIT)
+- Pillow (MIT-CMU), lxml (BSD-3), typing_extensions (PSF)
+- arabic-reshaper (MIT), python-bidi (LGPL-3.0)
+- MinGW-w64 runtime libraries (libstdc++/libgcc: GPL with GCC Runtime Library Exception; winpthreads: MIT/BSD)

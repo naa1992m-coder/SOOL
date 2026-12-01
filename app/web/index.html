@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="author" content="ناصر مشيخي">
+<link rel="icon" href="/static/aik3.png">
+<title>ك3 — المساعد الذكي</title>
+<link rel="stylesheet" href="/static/app.css">
+<script>window.AIK3 = { token: "__AIK3_TOKEN__", version: "__AIK3_VERSION__" };</script>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <img class="logo-img" src="/static/logo.png" alt="ك3">
+      <div>
+        <div class="brand-name">ك3 الذكي</div>
+        <div class="brand-sub">مكتبة · مرجع · مساعد</div>
+      </div>
+    </div>
+    <div class="org-brand hidden" id="org-brand"><img id="org-logo" alt=""><div id="org-name"></div></div>
+    <nav id="nav"></nav>
+    <div class="engine" id="engine-pill" title="حالة النموذج">
+      <span class="dot"></span><span class="engine-text">جارٍ التحميل…</span>
+    </div>
+    <div class="copyright">© 2026 ناصر مشيخي<br>جميع الحقوق محفوظة</div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div class="page-title"><h1 id="page-title"></h1><p id="page-sub"></p></div>
+      <div class="search-global">
+        <svg class="ic"><use href="#i-search"/></svg>
+        <input id="global-search" placeholder="ابحث في المكتبة والذاكرة…  (Ctrl+K)">
+      </div>
+      <button class="icon-btn" id="theme-btn" title="الوضع الليلي"><svg class="ic"><use href="#i-moon"/></svg></button>
+    </header>
+    <div class="watermark hidden" id="watermark"></div>
+    <section id="view" class="view"></section>
+  </main>
+</div>
+<div id="toasts"></div>
+<div id="lockscreen" class="lockscreen hidden"><div class="lock-card">
+  <img src="/static/logo.png" alt="" style="width:72px;height:72px">
+  <h2>التطبيق مقفل</h2><p class="muted small">أدخل رمز القفل للمتابعة</p>
+  <input id="lock-pin" type="password" inputmode="numeric" autocomplete="off" class="in" style="text-align:center;font-size:22px;letter-spacing:6px">
+  <button class="btn primary" id="lock-go" style="width:100%;justify-content:center;margin-top:10px">فتح</button>
+  <div id="lock-err" class="small" style="color:var(--danger);min-height:20px;margin-top:8px"></div>
+  <div class="copyright" style="color:var(--muted)">© 2026 ناصر مشيخي</div></div></div>
+<div id="modal" class="modal hidden"><div class="modal-card"><div class="modal-head"><h3 id="modal-title"></h3><button class="icon-btn" data-close>✕</button></div><div id="modal-body"></div></div></div>
+
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4z"/><path d="M8 9h8M8 12h5"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 4h6a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H4zM20 4h-6a3 3 0 0 0-3 3"/><path d="M20 4v14h-7"/></symbol>
+    <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v3h16v-3"/></symbol>
+    <symbol id="i-letter" viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="M4 7l8 6 8-6"/></symbol>
+    <symbol id="i-table" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM3 10h18M3 15h18M9 5v14M15 5v14"/></symbol>
+    <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><path d="M3 5h18v14H3z"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-8 8"/></symbol>
+    <symbol id="i-brain" viewBox="0 0 24 24"><path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V5a2 2 0 0 0-3-1zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"/></symbol>
+    <symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4M4 12h16"/></symbol>
+    <symbol id="i-drive" viewBox="0 0 24 24"><path d="M3 14l3-9h12l3 9v5H3z"/><path d="M3 14h18M17 17h.01"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L10 14M21 3l-7 18-4-7-7-4z"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><path d="M8 8h12v12H8z"/><path d="M4 16V4h12"/></symbol>
+    <symbol id="i-word" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M7 8l2 8 3-6 3 6 2-8"/></symbol>
+    <symbol id="i-ppt" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M9 17V7h4a3 3 0 0 1 0 6H9"/></symbol>
+    <symbol id="i-xls" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M8 7l8 10M16 7l-8 10"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
+  </defs>
+</svg>
+<script src="/static/app.js"></script>
+</body>
+</html>
