@@ -124,6 +124,10 @@ def init() -> None:
         cols = {r[1] for r in c.execute("PRAGMA table_info(templates)")}
         if "doc_type" not in cols:
             c.execute("ALTER TABLE templates ADD COLUMN doc_type TEXT NOT NULL DEFAULT 'letter'")
+        icols = {r[1] for r in c.execute("PRAGMA table_info(items)")}
+        if "classification" not in icols:
+            c.execute("ALTER TABLE items ADD COLUMN classification TEXT NOT NULL DEFAULT ''")
+        c.execute("CREATE TABLE IF NOT EXISTS glossary(id INTEGER PRIMARY KEY, term TEXT NOT NULL UNIQUE, meaning TEXT NOT NULL, created REAL NOT NULL)")
         c.commit()
         from .seed import seed_defaults
         seed_defaults()
@@ -273,8 +277,11 @@ def retrieve_context(query: str, limit: int = 4, max_chars: int = 3500, item_ids
         hits = [get_item(i) for i in item_ids]
         hits = [h for h in hits if h]
     else:
-        hits = [get_item(h["id"]) for h in search_items(query, limit=limit) if h]
+        hits = [get_item(h["id"]) for h in search_items(expand_query(query), limit=limit + 4) if h]
         hits = [h for h in hits if h and h["kind"] != "chat"]
+        if not get_setting("allow_classified_ai", False):
+            hits = [h for h in hits if (h.get("classification") or "") not in ("سري", "سري للغاية")]
+        hits = hits[:limit]
     terms = query_terms(query)
     budget = max_chars
     for h in hits:
@@ -298,6 +305,39 @@ def retrieve_context(query: str, limit: int = 4, max_chars: int = 3500, item_ids
         budget -= len(text)
         out.append({"id": h["id"], "title": h["title"], "kind": h["kind"], "text": text})
     return out
+
+
+# ---------------------------------------------------------------- glossary (abbreviations / terms)
+def list_glossary() -> list[dict]:
+    return rows_to_list(conn().execute("SELECT * FROM glossary ORDER BY term"))
+
+
+def add_glossary(term: str, meaning: str) -> int:
+    c = conn()
+    gid = c.execute("INSERT INTO glossary(term,meaning,created) VALUES(?,?,?) ON CONFLICT(term) DO UPDATE SET meaning=excluded.meaning",
+                    (term.strip(), meaning.strip(), now())).lastrowid
+    c.commit()
+    return gid
+
+
+def delete_glossary(gid: int) -> None:
+    c = conn()
+    c.execute("DELETE FROM glossary WHERE id=?", (gid,))
+    c.commit()
+
+
+def expand_query(query: str) -> str:
+    """Adds the meaning of abbreviations (and the abbreviation of spelled-out terms) to a search."""
+    from .textnorm import normalize
+    qn = normalize(query)
+    extra = []
+    for g in list_glossary():
+        t, m = normalize(g["term"]), normalize(g["meaning"])
+        if t and t in qn:
+            extra.append(g["meaning"])
+        elif m and m in qn:
+            extra.append(g["term"])
+    return query + (" " + " ".join(extra) if extra else "")
 
 
 def stats() -> dict:

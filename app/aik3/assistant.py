@@ -40,6 +40,9 @@ def system_prompt(extra: str = "") -> str:
     facts = db.list_facts()
     if facts:
         parts.append("معلومات دائمة يجب مراعاتها (ذاكرة المستخدم):\n" + "\n".join("- " + f["text"] for f in facts[-40:]))
+    gl = db.list_glossary()
+    if gl:
+        parts.append("مسرد المصطلحات والاختصارات المعتمدة لدى المستخدم:\n" + "\n".join(f"- {g['term']} = {g['meaning']}" for g in gl[:80]))
     if extra:
         parts.append(extra)
     return "\n\n".join(parts)
@@ -63,7 +66,33 @@ COMMANDS = {
     "search": ("/بحث", "/search"),
     "save": ("/احفظ", "/save"),
     "image": ("/صورة", "/تصميم"),
+    "open": ("/افتح", "/ملف", "/open"),
 }
+
+_OPEN_RE = re.compile(r"^\s*(افتح|افتحي|اعرض|أعرض|وين|أين|اين|ابحث عن|ابغى|أبغى|ابي|أبي|أريد|اريد)\s+(لي\s+)?(ملف|مستند|خطاب|محضر|كشف|برقية|تعميم|تقرير|معاملة|الملف)\b")
+
+
+_WRITE_RE = re.compile(r"^\s*(اكتب|أكتب|صغ|صِغ|صياغة|حرر|حرّر|جهز|جهّز|سو|سوي|أنشئ|انشئ|اعمل|ترجم|لخص|لخّص|حسّن|حسن|عدل|عدّل|اقترح|ولّد|ولد)\b")
+_QUESTION_RE = re.compile(r"[؟?]|^\s*(كم|ما|ماذا|متى|أين|اين|وين|من|مين|هل|كيف|لماذا|ليش|وش|ايش|إيش|اذكر|أذكر|أعطني|اعطني|عطني|ابحث|ما هو|ما هي)\b")
+
+
+def looks_like_question(text: str) -> bool:
+    """A request for information (answer must come from files) rather than a writing task."""
+    if _WRITE_RE.search(text):
+        return False
+    return bool(_QUESTION_RE.search(text))
+
+
+def detect_open(text: str) -> bool:
+    return bool(_OPEN_RE.search(text))
+
+
+STRICT_RULES = (
+    "وضع المرجع الصارم مفعّل: أجب فقط مما ورد في مقتطفات المكتبة أعلاه. "
+    "اذكر رقم المصدر بين قوسين مربعين بعد كل معلومة مثل [1]. انقل الأرقام والتواريخ والأسماء حرفيًا كما وردت. "
+    "لا تضف أي رقم أو تاريخ أو اسم أو جهة غير موجودة في المقتطفات، ولا تستنتج ما ليس مكتوبًا. "
+    "إذا لم تجد الجواب في المقتطفات فقل بوضوح: «لم أجد ذلك في الملفات المفهرسة» ثم اذكر ما وجدته مما قد يفيد."
+)
 
 _INTENT_PATTERNS = [
     ("pptx", re.compile(r"(باور\s?بوينت|بوربوينت|عرض\s+تقديمي|شرائح|pptx|powerpoint)", re.I)),
@@ -93,15 +122,15 @@ def detect_intent(text: str) -> str | None:
 
 # ------------------------------------------------------------------ chat
 def build_chat(chat_id: int, user_text: str, use_library: bool = True, item_ids: list[int] | None = None,
-               intent: str | None = None):
+               intent: str | None = None, strict: bool = False):
     sources = db.retrieve_context(user_text, item_ids=item_ids) if (use_library or item_ids) else []
-    extra = ""
+    extra = STRICT_RULES if (strict and sources) else ""
     if intent == "word":
-        extra = "المستخدم يريد مستندًا: اكتب المحتوى كاملًا ومنظمًا بعناوين (#) وبنود (-) جاهزًا للحفظ في ملف وورد، دون مقدمات."
+        extra += "\nالمستخدم يريد مستندًا: اكتب المحتوى كاملًا ومنظمًا بعناوين (#) وبنود (-) جاهزًا للحفظ في ملف وورد، دون مقدمات."
     elif intent == "pptx":
-        extra = "المستخدم يريد عرضًا تقديميًا: اكتب محتوى الشرائح بعناوين واضحة (#) وتحت كل عنوان 3 إلى 5 نقاط قصيرة (-)."
+        extra += "\nالمستخدم يريد عرضًا تقديميًا: اكتب محتوى الشرائح بعناوين واضحة (#) وتحت كل عنوان 3 إلى 5 نقاط قصيرة (-)."
     elif intent == "xlsx":
-        extra = "المستخدم يريد جدول إكسل: قدّم البيانات في جدول Markdown واضح بأعمدة مسماة."
+        extra += "\nالمستخدم يريد جدول إكسل: قدّم البيانات في جدول Markdown واضح بأعمدة مسماة."
     examples = db.best_examples("chat", user_text, k=1)
     if examples:
         extra += "\n\nمثال معتمد سابقًا من المستخدم على الأسلوب المفضل:\nالطلب: %s\nالرد: %s" % (

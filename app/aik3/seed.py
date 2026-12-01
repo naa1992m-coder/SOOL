@@ -29,6 +29,16 @@ DEFAULT_SETTINGS = {
     "priority": "عادي",          # shown with the classification under the emblem: «عادي / عادي»
     "arabic_digits": False,      # ١٢٣ instead of 123 in generated documents
     "signer_block": True,        # add the signature block (rank / name / position) automatically
+    # accuracy & confidentiality
+    "strict_mode": True,         # answer only from indexed files, cite sources, say «not found» instead of guessing
+    "allow_classified_ai": False,  # documents marked سري / سري للغاية are never sent to the model unless allowed
+    "auto_lock_min": 0,          # lock the app after N idle minutes (needs a PIN)
+    # device index
+    "device_folders": [],
+    "device_auto": True,
+    "device_interval_min": 30,
+    "device_images": False,
+    "device_max_mb": 50,
 }
 
 LETTER_STRUCTURE = (

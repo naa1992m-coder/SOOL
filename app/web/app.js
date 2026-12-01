@@ -21,6 +21,7 @@ async function api(method, path, body, raw) {
   if (raw !== undefined) { opt.body = raw; opt.headers["Content-Type"] = "application/octet-stream"; }
   else if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers["Content-Type"] = "application/json"; }
   const r = await fetch("/api" + path, opt);
+  if (r.status === 423) { showLock(); throw new Error("التطبيق مقفل"); }
   let data;
   try { data = await r.json(); } catch { data = {}; }
   if (!r.ok || data.error) throw new Error(data.error || ("خطأ " + r.status));
@@ -31,6 +32,7 @@ const GET = p => api("GET", p), POST = (p, b) => api("POST", p, b ?? {}), PUT = 
 /* Server-sent events over POST. handlers: {token, meta, status, done, error} */
 async function stream(path, body, handlers) {
   const r = await fetch("/api" + path, { method: "POST", headers: { "X-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (r.status === 423) { showLock(); throw new Error("التطبيق مقفل"); }
   if (!r.ok) { let e = {}; try { e = await r.json(); } catch {} throw new Error(e.error || "تعذر الاتصال"); }
   const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
   for (;;) {
@@ -100,17 +102,29 @@ function md(src) {
 const KINDS = {
   document: ["مستند", "#1f5fa8", "doc"], scan: ["ممسوح", "#7c3aed", "scan"], image: ["صورة", "#db2777", "image"],
   letter: ["خطاب", "#0f766e", "letter"], note: ["ملاحظة", "#d97706", "doc"], output: ["مُنشأ", "#2e8b9a", "bolt"], chat: ["محادثة", "#475569", "chat"],
+  device: ["من الجهاز", "#334155", "drive"],
 };
 const kindIcon = k => { const [, c, i] = KINDS[k] || KINDS.document; return `<div class="kind-ic" style="background:${c}">${icon(i)}</div>`; };
 const kindName = k => (KINDS[k] || [k])[0];
 const extIcon = ext => ({ ".docx": "word", ".pptx": "ppt", ".xlsx": "xls", ".png": "image", ".jpg": "image", ".pdf": "doc", ".zip": "folder" }[ext] || "doc");
+
+function verifyBadge(v) {
+  if (!v) return "";
+  if (v.no_source) return `<span class="verify warn">${icon("shield")} لا توجد مراجع — لم يُخمَّن جواب</span>`;
+  const miss = v.missing || [];
+  if (v.ok && !miss.length) return v.checked ? `<span class="verify ok">${icon("check")} تحقّق: كل الأرقام والتواريخ (${v.checked}) موجودة في المصادر</span>` : `<span class="verify ok">${icon("check")} لا أرقام أو تواريخ تحتاج تحققًا</span>`;
+  const parts = [];
+  if (!v.ok) parts.push(`أرقام/تواريخ غير موجودة في المصادر — راجعها: <b>${v.unverified.map(esc).join("، ")}</b>`);
+  if (miss.length) parts.push(`بيانات أُدخلت ولم تظهر في النص: <b>${miss.map(esc).join("، ")}</b>`);
+  return `<span class="verify warn">${icon("shield")} ${parts.join(" · ")}</span>`;
+}
 
 function fileCard(f, opts = {}) {
   if (!f) return "";
   const isImg = /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name);
   return `<div class="file-card" data-path="${esc(f.path)}">
     ${isImg && opts.preview !== false ? `<img src="${esc(f.url)}" alt="">` : `<div class="kind-ic" style="background:#2e8b9a">${icon(extIcon(f.ext))}</div>`}
-    <div style="flex:1;min-width:0"><div class="t" style="font-weight:600;overflow:hidden;text-overflow:ellipsis">${esc(f.name)}</div><div class="small muted">تم الحفظ في مجلد المخرجات</div></div>
+    <div style="flex:1;min-width:0"><div class="t" style="font-weight:600;overflow:hidden;text-overflow:ellipsis">${esc(f.name)}</div><div class="small muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:${opts.sub ? "ltr" : "rtl"};text-align:right">${esc(opts.sub || "تم الحفظ في مجلد المخرجات")}</div></div>
     <button class="btn sm primary" data-open>${icon("open")} فتح</button>
     <button class="btn sm" data-reveal>${icon("folder")} المجلد</button>
   </div>`;
@@ -140,6 +154,7 @@ const PAGES = {
   chat: { t: "المساعد الذكي", s: "اسأل، اطلب، ونفّذ الأوامر — يعتمد على مكتبتك وذاكرتك", i: "chat" },
   library: { t: "المكتبة والمرجع", s: "كل ما أدخلته محفوظ هنا وقابل للبحث", i: "book" },
   import: { t: "الإدخال والمسح الضوئي", s: "من الملفات، القرص الصلب، الفلاشة، الماسح الضوئي أو الكاميرا", i: "import" },
+  device: { t: "فهرس الجهاز", s: "يتابع مجلداتك ويقرأ مستنداتها ويفهمها لتكون مرجعًا للمساعد — يبقى كل شيء على جهازك", i: "drive" },
   sep1: null,
   letters: { t: "الخطابات والمعاملات", s: "صياغة رسمية بقوالب جاهزة تتعلم من أسلوبك", i: "letter" },
   forms: { t: "النماذج", s: "أدرج معاملاتك القديمة — تُحفظ بصيغتها كما هي وتُعبّأ وتُستخرج بياناتها فورًا", i: "doc" },
@@ -149,6 +164,7 @@ const PAGES = {
   images: { t: "أدوات الصور", s: "تصاميم، شهادات، رسوم بيانية وتحرير صور", i: "image" },
   sep2: null,
   memory: { t: "الذاكرة والتعلّم", s: "ما يتذكره المساعد وما تعلمه من أعمالك المعتمدة", i: "brain" },
+  security: { t: "الأمان والسرية", s: "قفل التطبيق، سجل العمليات، إخفاء البيانات الحساسة، والوثائق السرية", i: "shield" },
   settings: { t: "الإعدادات", s: "بيانات الجهة، النموذج، المسح والنسخ الاحتياطي", i: "gear" },
 };
 function buildNav() {
@@ -172,6 +188,7 @@ window.addEventListener("hashchange", route);
 async function refreshStatus() {
   try {
     const s = await GET("/status"); state.status = s;
+    if (s.locked) showLock();
     const e = s.engine, pill = $("#engine-pill");
     pill.className = "engine " + e.status;
     const txt = { ready: "النموذج جاهز", starting: "جارٍ تحميل النموذج…", stopped: "النموذج متوقف", error: "تعذر تشغيل النموذج" }[e.status] || e.status;
@@ -182,6 +199,22 @@ async function refreshStatus() {
 $("#engine-pill").addEventListener("click", () => go("settings"));
 setInterval(refreshStatus, 3000);
 setInterval(() => POST("/ping").catch(() => {}), 5000);
+
+/* ------------------------------------------------------------ lock screen & activity */
+function showLock() {
+  const ls = $("#lockscreen"); if (!ls.classList.contains("hidden")) return;
+  ls.classList.remove("hidden"); $("#lock-pin").value = ""; $("#lock-err").textContent = ""; setTimeout(() => $("#lock-pin").focus(), 50);
+}
+async function tryUnlock() {
+  try { await POST("/unlock", { pin: $("#lock-pin").value }); $("#lockscreen").classList.add("hidden"); await refreshStatus(); route(); }
+  catch (e) { $("#lock-err").textContent = e.message; $("#lock-pin").select(); }
+}
+$("#lock-go").onclick = tryUnlock;
+$("#lock-pin").addEventListener("keydown", e => { if (e.key === "Enter") tryUnlock(); });
+let lastAct = 0;
+["mousedown", "keydown", "wheel", "touchstart"].forEach(ev => document.addEventListener(ev, () => {
+  if (Date.now() - lastAct > 60000 && $("#lockscreen").classList.contains("hidden")) { lastAct = Date.now(); POST("/activity").catch(() => {}); }
+}, { passive: true }));
 
 /* ------------------------------------------------------------ branding (org emblem, watermark) */
 function applyBranding() {
@@ -252,8 +285,9 @@ VIEWS.chat = async view => {
       <div class="composer">
         <div class="row small">
           <span class="muted">أوامر سريعة:</span>
-          ${["/وورد", "/عرض", "/اكسل", "/صورة", "/تذكر", "/بحث", "/احفظ"].map(c => `<button class="chip gray" data-cmd="${c} " style="cursor:pointer;border:1px solid var(--line)">${c}</button>`).join("")}
+          ${["/وورد", "/عرض", "/اكسل", "/صورة", "/افتح", "/تذكر", "/بحث", "/احفظ"].map(c => `<button class="chip gray" data-cmd="${c} " style="cursor:pointer;border:1px solid var(--line)">${c}</button>`).join("")}
           <span class="spacer"></span>
+          <label class="row" style="gap:6px;cursor:pointer" title="يجيب من ملفاتك فقط، ويذكر المصدر، ويقول «لم أجد» بدل التخمين"><input type="checkbox" id="strict" ${(state.settings || {}).strict_mode !== false ? "checked" : ""}> ${icon("shield")} المرجع الصارم</label>
           <label class="row" style="gap:6px;cursor:pointer"><input type="checkbox" id="use-lib" checked> الاستعانة بالمكتبة</label>
         </div>
         <div class="row" style="align-items:flex-end">
@@ -291,6 +325,8 @@ VIEWS.chat = async view => {
       el.append(h(`<div class="sources">${meta.sources.map((s, i) => `<span class="chip" data-item="${s.id ?? s}" style="cursor:pointer">${icon("book", "ic")} ${esc(s.title || ("مصدر " + (i + 1)))}</span>`).join("")}</div>`));
       $$("[data-item]", el).forEach(c => c.onclick = () => go("library", "#" + c.dataset.item));
     }
+    if (meta.verify) el.append(h(`<div>${verifyBadge(meta.verify)}</div>`));
+    if (meta.files && meta.files.length) meta.files.forEach(f => el.append(h(fileCard(typeof f === "string" ? { path: f, name: f.split(/[\\/]/).pop(), url: "/files?t=" + TOKEN + "&path=" + encodeURIComponent(f), ext: "." + f.split(".").pop() } : f, { preview: false, sub: typeof f === "string" ? f : f.path }))));
     if (meta.file) el.append(h(fileCard(meta.file)));
     if (meta.file_error) el.append(h(`<div class="small" style="color:var(--danger)">${esc(meta.file_error)}</div>`));
     const acts = h(`<div class="msg-actions">
@@ -300,7 +336,8 @@ VIEWS.chat = async view => {
       <button class="btn" data-a="pptx">${icon("ppt")} عرض</button>
       <button class="btn" data-a="xlsx">${icon("xls")} إكسل</button>
       <button class="btn" data-a="save">${icon("book")} حفظ بالمكتبة</button>
-      <button class="btn" data-a="approve" title="اعتماد الرد كمثال يتعلم منه المساعد">${icon("star")} اعتماد</button></div>`);
+      <button class="btn" data-a="approve" title="اعتماد الرد كمثال يتعلم منه المساعد">${icon("star")} اعتماد</button>
+      <button class="btn" data-a="fix" title="صحّح الرد ليتعلم المساعد الإجابة الصحيحة">✎ تصحيح</button></div>`);
     el.append(acts);
     $$("[data-a]", acts).forEach(b => b.onclick = () => msgAction(b, b.dataset.a, content, el));
   }
@@ -309,6 +346,16 @@ VIEWS.chat = async view => {
     const title = (prevUser || content).replace(/^\/\S+\s*/, "").slice(0, 50).trim() || "مستند";
     if (a === "copy") { await navigator.clipboard.writeText(content); return toast("نُسخ النص", "ok"); }
     if (a === "save") return busy(btn, async () => { await POST("/items", { title, content, kind: "note" }); toast("حُفظ في المكتبة", "ok"); });
+    if (a === "fix") return modal("تصحيح الرد — يتعلم المساعد منه", `<p class="small muted">عدّل الرد ليصبح صحيحًا. يُحفظ كمثال معتمد يرجع إليه المساعد في الأسئلة المشابهة.</p>
+      <textarea class="in" id="fx-t" rows="10">${esc(content)}</textarea>
+      <label class="f mt">معلومة دائمة مستفادة (اختياري)<input class="in" id="fx-f" placeholder="مثال: رقم هاتف قسم الصيانة هو 4455"></label>
+      <div class="row end mt"><button class="btn primary" id="fx-ok">${icon("check")} حفظ التصحيح</button></div>`, b => {
+        $("#fx-ok", b).onclick = async () => {
+          await POST("/approve", { category: "chat", instruction: prevUser, output: $("#fx-t", b).value, rating: 5 });
+          if ($("#fx-f", b).value.trim()) await POST("/facts", { text: $("#fx-f", b).value.trim() });
+          closeModal(); toast("حُفظ التصحيح — سيتعلم منه المساعد", "ok");
+        };
+      });
     if (a === "approve") return busy(btn, async () => { await POST("/approve", { category: "chat", instruction: prevUser, output: content }); toast("اعتُمد كمثال — سيتعلم المساعد من هذا الأسلوب", "ok"); });
     btn.dataset.busy = "يجهز…";
     return busy(btn, async () => { const f = await POST("/export", { format: a, title, text: content }); el.append(h(fileCard(f))); toast("تم إنشاء الملف", "ok"); });
@@ -336,11 +383,11 @@ VIEWS.chat = async view => {
     let acc = "", meta = {}; const bubble = $(".bubble", el);
     $("#chat-send").disabled = true;
     try {
-      await stream(`/chats/${state.chatId}/send`, { text, use_library: $("#use-lib").checked }, {
+      await stream(`/chats/${state.chatId}/send`, { text, use_library: $("#use-lib").checked, strict: $("#strict").checked }, {
         meta: m => { meta.sources = m.sources; },
         status: s => { bubble.innerHTML = (acc ? md(acc) : "") + `<div class="muted small"><span class="spin"></span> ${esc(s.t)}</div>`; },
         token: t => { acc += t.t; bubble.innerHTML = md(acc); msgsEl.scrollTop = msgsEl.scrollHeight; },
-        done: d => { if (d.file) meta.file = d.file; if (d.file_error) meta.file_error = d.file_error; bubble.innerHTML = md(acc); decorate(el, acc, meta); },
+        done: d => { if (d.file) meta.file = d.file; if (d.file_error) meta.file_error = d.file_error; if (d.verify) meta.verify = d.verify; if (d.files) meta.files = d.files; bubble.innerHTML = md(acc); decorate(el, acc, meta); },
         error: e => { bubble.innerHTML = `<span style="color:var(--danger)">${esc(e)}</span>`; },
       });
     } catch (e) { bubble.innerHTML = `<span style="color:var(--danger)">${esc(e.message)}</span>`; }
@@ -357,7 +404,7 @@ VIEWS.chat = async view => {
 
 /* ------------------------------------------------------------ library */
 VIEWS.library = async (view, arg) => {
-  const filters = [["", "الكل"], ["document", "مستندات"], ["scan", "ممسوحة"], ["image", "صور"], ["letter", "خطابات"], ["note", "ملاحظات"], ["output", "مُنشأة"]];
+  const filters = [["", "الكل"], ["device", "من الجهاز"], ["document", "مستندات"], ["scan", "ممسوحة"], ["image", "صور"], ["letter", "خطابات"], ["note", "ملاحظات"], ["output", "مُنشأة"]];
   view.append(h(`<div class="split">
     <div class="card">
       <div class="row"><input class="in" id="lib-q" placeholder="ابحث بالكلمات… (يدعم العربية بأشكالها)" style="flex:1"><button class="btn primary" id="lib-add">${icon("plus")} ملاحظة</button></div>
@@ -377,6 +424,8 @@ VIEWS.library = async (view, arg) => {
     $$("#lib-list .li").forEach(el => el.classList.toggle("active", +el.dataset.id === id));
     const it = await GET("/items/" + id); const pv = $("#lib-preview");
     pv.innerHTML = `<div class="row"><input class="in" id="it-title" value="${esc(it.title)}" style="flex:1;font-weight:700"><span class="chip">${kindName(it.kind)}</span></div>
+      <div class="row small mt"><span class="muted">درجة السرية:</span><select class="in" id="it-cls" style="width:150px;padding:5px 8px">${["", "عادي", "محدود", "سري", "سري للغاية"].map(c => `<option value="${c}" ${(it.classification || "") === c ? "selected" : ""}>${c || "غير محددة"}</option>`).join("")}</select>
+        ${["سري", "سري للغاية"].includes(it.classification) ? `<span class="cls-badge">${esc(it.classification)} — لا يُرسل للذكاء الاصطناعي</span>` : ""}</div>
       <div class="row small muted mt">${esc(it.source)} · ${fmtDate(it.created)} ${it.size ? "· " + fmtSize(it.size) : ""} <span class="spacer"></span> الوسوم: <input class="in" id="it-tags" value="${esc(it.tags)}" style="width:200px;padding:5px 8px"></div>
       ${it.file ? fileCard(it.file, { preview: true }) : ""}
       <div class="row mt">
@@ -394,6 +443,7 @@ VIEWS.library = async (view, arg) => {
       <textarea class="in preview" id="it-content" style="min-height:300px">${esc(it.content)}</textarea>
       <div class="row end mt"><button class="btn primary" id="it-save">${icon("check")} حفظ التعديلات</button></div>`;
     if (!it.content.trim() && /image|scan/.test(it.kind)) $("#it-ai").innerHTML = `<div class="small muted">لا يوجد نص مستخرج. تأكد من تثبيت حزمة التعرف على النص العربي من الإعدادات.</div>`;
+    $("#it-cls").onchange = async e => { await PUT(`/items/${id}/classification`, { classification: e.target.value }); toast("حُدّثت درجة السرية", "ok"); show(id); };
     $("#it-save").onclick = e => busy(e.currentTarget, async () => { await PUT("/items/" + id, { title: $("#it-title").value, tags: $("#it-tags").value, content: $("#it-content").value }); toast("حُفظ", "ok"); load(); });
     if ($("#it-form")) $("#it-form").onclick = () => go("forms", "item:" + id);
     $("#it-del").onclick = async () => { if (confirm("حذف هذا العنصر من المكتبة؟")) { await DEL("/items/" + id); pv.innerHTML = `<div class="empty">حُذف</div>`; load(); } };
@@ -522,6 +572,7 @@ VIEWS.letters = async view => {
       <div class="list mt" id="tpl-list" style="max-height:330px;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:4px"></div></div>
     <div class="card"><div class="row"><h3 style="margin:0">المسودة</h3><span class="spacer"></span><span class="chip gray" id="ex-used"></span></div>
       <textarea class="in editor mt" id="letter-text" placeholder="ستظهر هنا صياغة الخطاب، ويمكنك تعديلها مباشرة."></textarea>
+      <div id="l-verify" class="mt"></div>
       <div class="row mt"><input class="in" id="imp-in" placeholder="تعديل بتعليمات: مثال «اجعله أكثر رسمية وأضف شكرًا في الختام»" style="flex:1"><button class="btn soft" id="imp-go">${icon("bolt")} عدّل</button></div>
       <div class="row mt">${["أكثر رسمية", "أقصر وأوضح", "تدقيق لغوي وإملائي", "أضف صيغة ختام مناسبة"].map(s => `<button class="chip gray" data-imp="${s}" style="cursor:pointer;border:1px solid var(--line)">${s}</button>`).join("")}</div>
       <div class="grid g4 mt"><label class="f">رقم الخطاب<input class="in" id="l-ref"></label><label class="f">التاريخ<input class="in" id="l-date" placeholder="تلقائي"></label><label class="f">المرفقات<input class="in" id="l-att"></label>
@@ -562,7 +613,7 @@ VIEWS.letters = async view => {
       await stream("/letters/draft", { template_id: current.id, fields, notes: $("#l-notes").value, tone: $("#l-tone").value, length: $("#l-len").value }, {
         meta: m => { lastInstruction = m.instruction; $("#ex-used").textContent = m.examples ? `استعان بـ ${m.examples} مثال معتمد من أعمالك` : "لا توجد أمثلة معتمدة بعد — اعتمد الخطابات الجيدة ليتعلم أسلوبك"; },
         token: t => { ta.value += t.t; ta.scrollTop = ta.scrollHeight; },
-        done: d => { if (d && d.text) ta.value = d.text; },
+        done: d => { if (d && d.text) ta.value = d.text; $("#l-verify").innerHTML = d && d.verify ? verifyBadge(d.verify) : ""; },
       });
     } catch (e) { toast(e.message, "err"); }
     btn.disabled = false; btn.innerHTML = `${icon("bolt")} صياغة الخطاب`;
@@ -740,6 +791,98 @@ VIEWS.docs = async (view, arg) => {
   };
   const start = { slides: "slides", excel: "excel", outputs: "outputs" }[arg] || "writer";
   tabs.find(b => b.dataset.t === start).click();
+};
+
+/* ------------------------------------------------------------ device index (فهرس الجهاز) */
+VIEWS.device = async view => {
+  view.append(h(`<div><div class="grid g2">
+    <div class="card"><h3>${icon("folder")} المجلدات المتابَعة</h3>
+      <p class="small muted">اختر مجلدات عملك فقط. يقرأ التطبيق مستنداتها (Word، PDF، Excel، PowerPoint، نصوص) ويفهم نوعها وتواريخها وأرقامها ودرجة سريتها، ويحدّثها تلقائيًا عند الإضافة أو التعديل. مجلدات النظام والبرامج مستبعدة دائمًا، ولا يخرج شيء من الجهاز.</p>
+      <div class="list" id="dv-folders"></div>
+      <div class="row mt"><button class="btn primary" id="dv-pick">${icon("plus")} اختيار مجلد</button><input class="in" id="dv-path" placeholder="أو اكتب المسار: D:\\المعاملات" style="flex:1;direction:ltr"><button class="btn" id="dv-add">إضافة</button></div>
+      <div class="row mt small" id="dv-sugg"></div></div>
+    <div class="card"><h3>${icon("bolt")} الحالة</h3><div id="dv-status"></div>
+      <div class="progress mt hidden" id="dv-prog"><div style="width:30%"></div></div>
+      <div class="row mt"><button class="btn primary" id="dv-scan">${icon("search")} فهرسة الآن</button><button class="btn hidden" id="dv-stop">إيقاف</button></div>
+      <div class="grid g2 mt">
+        <label class="row small"><input type="checkbox" id="dv-auto"> تحديث تلقائي كل <input class="in" type="number" id="dv-int" min="5" style="width:70px;padding:4px 6px"> دقيقة</label>
+        <label class="row small"><input type="checkbox" id="dv-img"> الصور الممسوحة (تعرّف ضوئي — أبطأ)</label>
+        <label class="row small">الحد الأقصى لحجم الملف <input class="in" type="number" id="dv-max" min="1" style="width:70px;padding:4px 6px"> م.ب</label></div></div></div>
+    <div class="card mt"><div class="row"><h3 style="margin:0">${icon("book")} آخر ما فُهرس</h3><span class="spacer"></span><input class="in" id="dv-q" placeholder="ابحث في ملفات الجهاز…" style="width:300px"></div><div class="list mt" id="dv-recent"></div></div></div>`));
+  let timer = null;
+  async function load() {
+    const st = await GET("/device/status"), cfg = st.settings;
+    $("#dv-folders").innerHTML = cfg.folders.map(f => `<div class="li"><div class="kind-ic" style="background:#d97706">${icon("folder")}</div><div style="flex:1;direction:ltr;text-align:left" class="small">${esc(f)}</div><button class="icon-btn" data-rm="${esc(f)}" style="width:30px;height:30px">${icon("trash")}</button></div>`).join("") || `<div class="empty small">لم تُضف مجلدات بعد</div>`;
+    $$("[data-rm]", view).forEach(b => b.onclick = async () => { await POST("/device/folders", { remove: b.dataset.rm }); load(); });
+    $("#dv-sugg").innerHTML = st.suggested.filter(x => !cfg.folders.includes(x.path)).map(x => `<button class="chip gray" data-sg="${esc(x.path)}" style="cursor:pointer;border:1px solid var(--line)">+ ${esc(x.label)}</button>`).join("");
+    $$("[data-sg]", view).forEach(b => b.onclick = async () => { try { await POST("/device/folders", { add: b.dataset.sg }); load(); } catch (e) { toast(e.message, "err"); } });
+    $("#dv-auto").checked = cfg.auto; $("#dv-int").value = cfg.interval; $("#dv-img").checked = cfg.images; $("#dv-max").value = cfg.max_mb;
+    const types = Object.entries(st.by_type).map(([k, v]) => `<span class="chip">${esc(k)}: ${v}</span>`).join(" ");
+    $("#dv-status").innerHTML = `<div class="stat"><div class="ic-wrap">${icon("drive")}</div><div><div class="num">${st.total}</div><div class="muted small">مستند مفهرس من الجهاز</div></div></div>
+      <div class="row mt">${types || `<span class="small muted">لا شيء بعد</span>`}</div>
+      <div class="small mt">${st.classified ? `<span class="cls-badge">${st.classified} مستند سري — لا يُرسل للذكاء الاصطناعي</span> ` : ""}${st.error_files ? `<span class="muted">· ${st.error_files} ملف تعذّرت قراءته</span>` : ""}</div>
+      <div class="small muted mt">${st.running ? `<span class="spin"></span> ${esc(st.phase)} — فُحص ${st.scanned} · جديد ${st.added} · محدّث ${st.updated} ${st.current ? "· " + esc(st.current) : ""}` : st.last_scan ? "آخر فهرسة: " + fmtDate(st.last_scan) + (st.finished ? ` — جديد ${st.added} · محدّث ${st.updated} · محذوف ${st.removed}` : "") : "لم تتم فهرسة بعد"}</div>
+      ${st.last_error ? `<div class="small mt" style="color:var(--danger)">${esc(st.last_error)}</div>` : ""}`;
+    $("#dv-prog").classList.toggle("hidden", !st.running); $("#dv-stop").classList.toggle("hidden", !st.running); $("#dv-scan").disabled = st.running;
+    clearTimeout(timer); if (st.running && state.page === "device") timer = setTimeout(() => { load(); loadRecent(); }, 1500);
+  }
+  async function loadRecent() {
+    const q = $("#dv-q").value.trim();
+    const rows = q ? (await GET(`/items?kind=device&limit=60&q=${encodeURIComponent(q)}`)).map(x => ({ title: x.title, path: x.file_path, doc_type: x.category, item_id: x.id, snippet: x.snippet, classification: "" }))
+      : await GET("/device/recent?limit=60");
+    $("#dv-recent").innerHTML = rows.map(r => `<div class="li" data-id="${r.item_id || ""}">${kindIcon("device")}<div style="flex:1;min-width:0"><div class="t">${esc(r.title || (r.path || "").split(/[\\/]/).pop())} ${["سري", "سري للغاية"].includes(r.classification) ? `<span class="cls-badge">${esc(r.classification)}</span>` : ""}</div><div class="s" style="direction:ltr;text-align:right">${r.snippet ? esc(r.snippet).replace(/\[(.+?)\]/g, "<mark>$1</mark>") : esc(r.path || "")}</div></div><div class="meta">${esc(r.doc_type || "")}${r.status === "error" ? `<br><span style="color:var(--danger)" title="${esc(r.error)}">تعذّرت القراءة</span>` : ""}</div></div>`).join("") || `<div class="empty small">لا شيء بعد</div>`;
+    $$("#dv-recent .li[data-id]").forEach(el => el.dataset.id && (el.onclick = () => go("library", "#" + el.dataset.id)));
+  }
+  const saveCfg = async () => { await POST("/settings", { device_auto: $("#dv-auto").checked, device_interval_min: Math.max(5, +$("#dv-int").value || 30), device_images: $("#dv-img").checked, device_max_mb: Math.max(1, +$("#dv-max").value || 50) }); toast("حُفظت إعدادات الفهرسة", "ok"); };
+  ["#dv-auto", "#dv-int", "#dv-img", "#dv-max"].forEach(id => $(id).onchange = saveCfg);
+  $("#dv-pick").onclick = e => busy(e.currentTarget, async () => { const r = await POST("/device/folders", { pick: true }); if (!r.cancelled) load(); });
+  $("#dv-add").onclick = async () => { try { await POST("/device/folders", { add: $("#dv-path").value.trim() }); $("#dv-path").value = ""; load(); } catch (e) { toast(e.message, "err"); } };
+  $("#dv-scan").onclick = async () => { await POST("/device/scan"); load(); };
+  $("#dv-stop").onclick = async () => { await POST("/device/cancel"); load(); };
+  $("#dv-q").addEventListener("input", debounce(loadRecent, 300));
+  await load(); await loadRecent();
+};
+
+/* ------------------------------------------------------------ security (الأمان والسرية) */
+VIEWS.security = async view => {
+  const [st, s, pats] = await Promise.all([GET("/status"), GET("/settings"), GET("/security/patterns")]);
+  view.append(h(`<div><div class="grid g2">
+    <div class="card"><h3>${icon("lock")} قفل التطبيق</h3>
+      <p class="small muted">${st.has_pin ? "القفل مفعّل: يُطلب الرمز عند فتح التطبيق وبعد مدة عدم الاستخدام." : "عيّن رمزًا رقميًا (4–12 رقمًا) ليُطلب عند فتح التطبيق."}</p>
+      <div class="grid g2">${st.has_pin ? `<label class="f">الرمز الحالي<input class="in" type="password" inputmode="numeric" id="pn-old"></label>` : ""}<label class="f">${st.has_pin ? "رمز جديد" : "الرمز"}<input class="in" type="password" inputmode="numeric" id="pn-new"></label></div>
+      <div class="row mt"><button class="btn primary" id="pn-set">${icon("check")} ${st.has_pin ? "تغيير الرمز" : "تفعيل القفل"}</button>${st.has_pin ? `<button class="btn" id="pn-lock">${icon("lock")} اقفل الآن</button><button class="btn danger" id="pn-rm">إلغاء القفل</button>` : ""}</div>
+      <label class="f mt">القفل التلقائي بعد عدم الاستخدام<select class="in" id="pn-auto">${[[0, "معطّل"], [5, "5 دقائق"], [10, "10 دقائق"], [15, "15 دقيقة"], [30, "30 دقيقة"], [60, "ساعة"]].map(([v, l]) => `<option value="${v}" ${+s.auto_lock_min === v ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
+    <div class="card"><h3>${icon("shield")} الدقة والوثائق السرية</h3>
+      <label class="row small"><input type="checkbox" id="sc-strict" ${s.strict_mode !== false ? "checked" : ""}> <b>المرجع الصارم افتراضيًا</b> — يجيب من ملفاتك فقط ويذكر المصدر، ويقول «لم أجد» بدل التخمين</label>
+      <label class="row small mt"><input type="checkbox" id="sc-cls" ${s.allow_classified_ai ? "checked" : ""}> السماح للذكاء الاصطناعي بقراءة الوثائق المصنفة «سري» و«سري للغاية»</label>
+      <p class="small muted">الوثائق المصنفة سرية تبقى في المكتبة وتظهر في البحث، لكنها لا تُستخدم كمراجع للإجابات ما لم تسمح بذلك. التصنيف يُقرأ تلقائيًا من رأس المستند، ويمكن تغييره من المكتبة.</p>
+      <p class="small">كل الإجابات والخطابات تمر على <b>المدقق الآلي</b>: أي رقم أو تاريخ غير موجود في المصادر أو في بياناتك يظهر لك بتنبيه أصفر، وأي بيان أدخلته ولم يظهر في الخطاب يُنبَّه عليه.</p></div></div>
+    <div class="card mt"><h3>${icon("eye")} إخفاء البيانات الحساسة قبل المشاركة</h3>
+      <div class="row">${Object.entries(pats).map(([k, l]) => `<label class="row small"><input type="checkbox" data-pk="${k}" ${k !== "military_no" ? "checked" : ""}> ${esc(l)}</label>`).join("")}</div>
+      <div class="grid g2 mt"><div><textarea class="in" id="rd-in" rows="7" placeholder="الصق نصًا…"></textarea><div class="row mt"><button class="btn primary" id="rd-go">${icon("eye")} إخفاء في النص</button>
+        <label class="btn">${icon("word")} إخفاء في ملف Word<input type="file" id="rd-file" hidden accept=".docx"></label></div></div>
+        <div><textarea class="in" id="rd-out" rows="7" readonly placeholder="النتيجة"></textarea><div id="rd-res" class="small mt"></div></div></div></div>
+    <div class="card mt"><div class="row"><h3 style="margin:0">${icon("book")} سجل العمليات</h3><span class="spacer"></span><input class="in" id="au-q" placeholder="بحث في السجل…" style="width:260px"></div>
+      <div style="max-height:420px;overflow:auto" class="mt"><table class="grid-t"><thead><tr><th>الوقت</th><th>العملية</th><th>التفاصيل</th></tr></thead><tbody id="au-body"></tbody></table></div></div></div>`));
+  $("#pn-set").onclick = e => busy(e.currentTarget, async () => { await POST("/security/pin", { pin: $("#pn-new").value, old_pin: $("#pn-old") ? $("#pn-old").value : "" }); toast("حُفظ رمز القفل", "ok"); route(); });
+  if ($("#pn-lock")) $("#pn-lock").onclick = async () => { await POST("/lock"); showLock(); };
+  if ($("#pn-rm")) $("#pn-rm").onclick = () => modal("إلغاء القفل", `<label class="f">الرمز الحالي<input class="in" type="password" id="rm-p"></label><div class="row end mt"><button class="btn danger" id="rm-ok">إلغاء القفل</button></div>`, b => {
+    $("#rm-ok", b).onclick = async () => { try { await api("DELETE", "/security/pin", { pin: $("#rm-p", b).value }); closeModal(); toast("أُلغي القفل", "ok"); route(); } catch (er) { toast(er.message, "err"); } };
+  });
+  const setS = async (k, v) => { state.settings = await POST("/settings", { [k]: v }); toast("حُفظ", "ok"); };
+  $("#pn-auto").onchange = e => setS("auto_lock_min", +e.target.value);
+  $("#sc-strict").onchange = e => setS("strict_mode", e.target.checked);
+  $("#sc-cls").onchange = e => setS("allow_classified_ai", e.target.checked);
+  const kinds = () => $$("[data-pk]").filter(x => x.checked).map(x => x.dataset.pk).join(",");
+  const showCounts = c => Object.entries(c).map(([k, n]) => `${esc(pats[k] || k)}: ${n}`).join(" · ") || "لم يُعثر على بيانات حساسة";
+  $("#rd-go").onclick = async () => { const r = await POST(`/security/redact?kinds=${kinds()}`, { text: $("#rd-in").value }); $("#rd-out").value = r.text; $("#rd-res").textContent = showCounts(r.counts); };
+  $("#rd-file").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const r = await api("POST", `/security/redact?kinds=${kinds()}&name=${encodeURIComponent(f.name)}`, undefined, f); $("#rd-res").innerHTML = showCounts(r.counts) + fileCard(r.file); } catch (er) { toast(er.message, "err"); } e.target.value = ""; };
+  async function loadAudit() {
+    const rows = await GET(`/security/audit?limit=400&q=${encodeURIComponent($("#au-q").value.trim())}`);
+    $("#au-body").innerHTML = rows.map(r => `<tr><td class="small" style="white-space:nowrap">${fmtDate(r.ts)}</td><td><b>${esc(r.action)}</b></td><td class="small">${esc(r.detail)}</td></tr>`).join("") || `<tr><td colspan="3" class="empty small">لا توجد عمليات</td></tr>`;
+  }
+  $("#au-q").addEventListener("input", debounce(loadAudit, 300));
+  loadAudit();
 };
 
 /* ------------------------------------------------------------ forms (النماذج) */
@@ -1086,6 +1229,10 @@ VIEWS.memory = async view => {
         <li>كل المدخلات والمخرجات محفوظة في المكتبة ويُستعان بها عند الإجابة.</li></ol>
       <div class="row mt"><button class="btn soft" id="ex-new">${icon("plus")} إضافة مثال يدويًا</button><button class="btn soft" id="ex-import">${icon("import")} تعليمه من خطابات في المكتبة</button></div>
       <div id="cats" class="row mt"></div></div></div>
+    <div class="card mt"><h3>${icon("book")} مسرد المصطلحات والاختصارات</h3>
+      <p class="small muted">علّم المساعد اختصارات عملك (مثل الوحدات والرتب والمسميات). يستخدمها في الفهم والبحث: البحث عن الاختصار يجد المعنى والعكس.</p>
+      <div class="row"><input class="in" id="g-t" placeholder="الاختصار أو المصطلح (مثال: ك٣)" style="flex:1"><input class="in" id="g-m" placeholder="معناه الكامل" style="flex:2"><button class="btn primary" id="g-add">${icon("plus")} إضافة</button></div>
+      <div class="list mt" id="g-list"></div></div>
     <div class="card mt"><h3>الأمثلة المعتمدة</h3><div class="row"><select class="in" id="ex-cat" style="width:260px"><option value="">كل الفئات</option></select></div><div class="list mt" id="ex-list"></div></div></div>`));
   async function loadFacts() {
     const facts = await GET("/facts");
@@ -1120,7 +1267,13 @@ VIEWS.memory = async view => {
       $("#m-ok", b).onclick = async () => { const ids = $$("input:checked", b).map(i => +i.value); const r = await POST("/examples/import", { item_ids: ids, category: $("#m-c", b).value }); closeModal(); toast(`تعلّم من ${r.added} مستند`, "ok"); loadEx(); };
     });
   };
-  loadFacts(); loadEx();
+  async function loadGl() {
+    const g = await GET("/glossary");
+    $("#g-list").innerHTML = g.map(x => `<div class="li"><b style="min-width:120px">${esc(x.term)}</b><div style="flex:1">${esc(x.meaning)}</div><button class="icon-btn" data-id="${x.id}" style="width:30px;height:30px">${icon("trash")}</button></div>`).join("") || `<div class="empty small">لا توجد مصطلحات بعد</div>`;
+    $$("#g-list [data-id]").forEach(b => b.onclick = async () => { await DEL("/glossary/" + b.dataset.id); loadGl(); });
+  }
+  $("#g-add").onclick = async () => { try { await POST("/glossary", { term: $("#g-t").value, meaning: $("#g-m").value }); $("#g-t").value = $("#g-m").value = ""; loadGl(); } catch (e) { toast(e.message, "err"); } };
+  loadFacts(); loadEx(); loadGl();
 };
 
 /* ------------------------------------------------------------ settings */

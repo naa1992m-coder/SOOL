@@ -19,7 +19,8 @@ if sys.stdout is None or sys.stderr is None or not sys.stdout.isatty():
     _log = open(config.LOG_DIR / "app.log", "a", encoding="utf-8", buffering=1)
     sys.stdout = sys.stderr = _log
 
-from aik3 import db, llm, server  # noqa: E402
+from aik3 import db, device_index, llm, security, server  # noqa: E402
+import threading  # noqa: E402
 
 INSTANCE = config.DATA_DIR / "instance.json"
 
@@ -83,6 +84,9 @@ def main():
         return
 
     db.init()
+    security.init()
+    device_index.init()
+    threading.Thread(target=device_index.scheduler_loop, args=(server.SHUTDOWN,), daemon=True).start()
     httpd = server.serve(args.port)
     port = httpd.server_address[1]
     url = "http://127.0.0.1:%d/" % port

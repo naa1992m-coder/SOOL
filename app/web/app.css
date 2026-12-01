@@ -209,3 +209,13 @@ table.grid-t td input:focus { border-color: var(--primary); background: var(--pa
   .search-global { display: none; }
   .view { padding: 16px; }
 }
+
+.lockscreen { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: linear-gradient(135deg, #0f2238, #1f5fa8); }
+.lock-card { background: var(--panel); border-radius: 20px; padding: 30px; width: min(360px, 92vw); text-align: center; box-shadow: var(--shadow); }
+.lock-card h2 { margin: 10px 0 4px; }
+.verify { font-size: 12.5px; padding: 6px 10px; border-radius: 10px; display: inline-flex; gap: 6px; align-items: center; }
+.verify.ok { background: #e7f6ee; color: #1f7a4d; }
+.verify.warn { background: #fff4db; color: #8a5a00; }
+:root[data-theme="dark"] .verify.ok { background: #143326; color: #7fd4a8; }
+:root[data-theme="dark"] .verify.warn { background: #3a2d10; color: #f5c66b; }
+.cls-badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #fde2e2; color: #b00020; font-weight: 700; }

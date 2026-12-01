@@ -11,7 +11,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import assistant, briefing, config, db, forms, imaging, ingest, llm, office, winsys
+from . import assistant, briefing, config, db, device_index, forms, imaging, ingest, llm, office, security, verify, winsys
 
 TOKEN = secrets.token_urlsafe(24)
 LAST_PING = [time.time()]
@@ -131,10 +131,17 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and path.startswith("/static/"):
                 return self._static(path[len("/static/"):])
             if method == "GET" and path == "/files":
+                if security.STATE["locked"]:
+                    raise ApiError("التطبيق مقفل.", 423)
                 return self._file()
             if path.startswith("/api/"):
                 if self.headers.get("X-Token") != TOKEN:
                     raise ApiError("غير مصرح.", 403)
+                sub = path[4:]
+                if security.STATE["locked"] and sub not in ("/status", "/unlock", "/ping", "/quit"):
+                    raise ApiError("التطبيق مقفل. أدخل الرمز للمتابعة.", 423)
+                if sub not in ("/status", "/ping") and not sub.startswith("/jobs/") and not sub.startswith("/device/status"):
+                    security.touch()
                 for m, pat, fn in ROUTES:
                     if m == method:
                         mt = pat.match(path[4:])
@@ -191,7 +198,8 @@ class Handler(BaseHTTPRequestHandler):
 def api_status(h):
     return {"engine": llm.status(), "stats": db.stats(), "version": config.VERSION, "windows": config.IS_WINDOWS,
             "output_dir": str(config.OUTPUT_DIR), "data_dir": str(config.DATA_DIR), "sd": imaging.sd_available(),
-            "copyright": config.COPYRIGHT, "org_logo": _org_logo_info(), "org_logo2": _org_logo_info(config.ORG_LOGO2)}
+            "copyright": config.COPYRIGHT, "org_logo": _org_logo_info(), "org_logo2": _org_logo_info(config.ORG_LOGO2),
+            "locked": security.STATE["locked"], "has_pin": security.has_pin()}
 
 
 def _org_logo_info(p=None):
@@ -227,6 +235,154 @@ def api_logo_delete(h, second=""):
     target = config.ORG_LOGO2 if second else config.ORG_LOGO
     if target.is_file():
         target.unlink()
+    return {"ok": True}
+
+
+# ====================================================================== confidentiality (السرية)
+@route("POST", "/unlock")
+def api_unlock(h):
+    ok = security.unlock(h.body_json().get("pin", ""))
+    if not ok:
+        raise ApiError("الرمز غير صحيح.", 403)
+    return {"ok": True}
+
+
+@route("POST", "/activity")
+def api_activity(h):
+    return {"ok": True}   # the dispatcher already recorded the activity
+
+
+@route("POST", "/lock")
+def api_lock(h):
+    if not security.has_pin():
+        raise ApiError("عيّن رمز قفل أولًا من «الأمان والسرية».")
+    security.lock()
+    return {"ok": True}
+
+
+@route("POST", "/security/pin")
+def api_set_pin(h):
+    d = h.body_json()
+    security.set_pin(d.get("pin", ""), d.get("old_pin", ""))
+    return {"ok": True}
+
+
+@route("DELETE", "/security/pin")
+def api_remove_pin(h):
+    security.remove_pin(h.body_json().get("pin", ""))
+    return {"ok": True}
+
+
+@route("GET", "/security/audit")
+def api_audit(h):
+    return security.audit_list(int(h.query.get("limit", 300)), h.query.get("q", ""))
+
+
+@route("POST", "/security/redact")
+def api_redact(h):
+    kinds = [k for k in (h.query.get("kinds") or "national_id,phone,iban,email").split(",") if k in security.PATTERNS]
+    if h.query.get("name"):
+        src = _save_upload(h)
+        try:
+            if src.suffix.lower() != ".docx":
+                raise ApiError("يدعم إخفاء البيانات ملفات Word ‏(docx) والنصوص.")
+            out = config.OUTPUT_DIR / (src.stem.split("-", 2)[-1] + " (مخفي البيانات).docx")
+            config.ensure_dirs()
+            counts = security.redact_docx(str(src), str(out), kinds)
+        finally:
+            try:
+                src.unlink()
+            except OSError:
+                pass
+        security.audit("إخفاء بيانات حساسة", out.name)
+        return {"file": file_info(out), "counts": counts}
+    text, counts = security.redact_text(h.body_json().get("text", ""), kinds)
+    return {"text": text, "counts": counts}
+
+
+@route("GET", "/security/patterns")
+def api_patterns(h):
+    return {k: v[0] for k, v in security.PATTERNS.items()}
+
+
+@route("PUT", r"/items/(\d+)/classification")
+def api_item_classification(h, item_id):
+    cls = h.body_json().get("classification", "")
+    if cls not in ("", "عادي", "محدود", "سري", "سري للغاية"):
+        raise ApiError("درجة غير صحيحة.")
+    db.conn().execute("UPDATE items SET classification=? WHERE id=?", (cls, int(item_id)))
+    db.conn().commit()
+    security.audit("تغيير درجة السرية", f"#{item_id} ← {cls or 'بدون'}")
+    return {"ok": True}
+
+
+# ====================================================================== glossary (المصطلحات)
+@route("GET", "/glossary")
+def api_glossary(h):
+    return db.list_glossary()
+
+
+@route("POST", "/glossary")
+def api_glossary_add(h):
+    d = h.body_json()
+    if not (d.get("term") or "").strip() or not (d.get("meaning") or "").strip():
+        raise ApiError("المصطلح ومعناه مطلوبان.")
+    return {"id": db.add_glossary(d["term"], d["meaning"])}
+
+
+@route("DELETE", r"/glossary/(\d+)")
+def api_glossary_del(h, gid):
+    db.delete_glossary(int(gid))
+    return {"ok": True}
+
+
+# ====================================================================== device index (فهرس الجهاز)
+@route("GET", "/device/status")
+def api_device_status(h):
+    st = device_index.status()
+    st["suggested"] = device_index.suggested_folders()
+    return st
+
+
+@route("GET", "/device/recent")
+def api_device_recent(h):
+    return device_index.recent(int(h.query.get("limit", 60)))
+
+
+@route("POST", "/device/folders")
+def api_device_folders(h):
+    d = h.body_json()
+    folders = list(db.get_setting("device_folders", []) or [])
+    if d.get("pick"):
+        picked = winsys.pick_files(folder=True)
+        if not picked:
+            return {"cancelled": True, "folders": folders}
+        d["add"] = picked[0]
+    if d.get("add"):
+        p = str(Path(d["add"]).expanduser())
+        if not Path(p).is_dir():
+            raise ApiError("المجلد غير موجود: %s" % p)
+        low = p.lower()
+        if any(x in low for x in ("\\windows", "program files", "programdata", "\\appdata")) or low.rstrip("\\/") in ("c:", "/"):
+            raise ApiError("لا يُسمح بفهرسة مجلدات النظام أو جذر القرص كاملًا. اختر مجلدات عملك.")
+        if p not in folders:
+            folders.append(p)
+            security.audit("إضافة مجلد للفهرسة", p)
+    if d.get("remove") in folders:
+        folders.remove(d["remove"])
+        security.audit("إزالة مجلد من الفهرسة", d["remove"])
+    db.set_setting("device_folders", folders)
+    return {"folders": folders}
+
+
+@route("POST", "/device/scan")
+def api_device_scan(h):
+    return device_index.start_scan()
+
+
+@route("POST", "/device/cancel")
+def api_device_cancel(h):
+    device_index.cancel()
     return {"ok": True}
 
 
@@ -326,6 +482,7 @@ def api_form_delete(h, fid):
 def api_form_fill(h, fid):
     d = h.body_json()
     out = forms.fill(int(fid), d.get("values", {}), d.get("tables", {}), d.get("title", ""))
+    security.audit("إنشاء معاملة من نموذج", out.name)
     import docx as _docx
     text = forms.doc_text(_docx.Document(str(out)))
     iid = db.add_item(kind="letter", title=out.stem, content=text, source="النماذج", file_path=str(out),
@@ -539,6 +696,7 @@ def api_item_update(h, item_id):
 @route("DELETE", r"/items/(\d+)")
 def api_item_delete(h, item_id):
     it = db.delete_item(int(item_id))
+    security.audit("حذف من المكتبة", (it or {}).get("title", ""))
     if it and it.get("file_path"):
         p = Path(it["file_path"])
         try:
@@ -583,6 +741,7 @@ def api_upload(h):
     data = h.body_bytes()
     if not data:
         raise ApiError("الملف فارغ.")
+    security.audit("استيراد ملف", name)
     return ingest.import_bytes(name, data, source=h.query.get("source", "رفع ملف"), tags=h.query.get("tags", ""))
 
 
@@ -771,8 +930,25 @@ def api_chat_send(h, cid):
         h.sse("done", {"id": mid, "item": iid})
         return
 
+    if cmd == "open" or (not cmd and assistant.detect_open(text)):
+        q = rest if cmd else text
+        hits = db.search_items(db.expand_query(q), limit=8)
+        files = []
+        for x in hits:
+            fp = x.get("file_path") or ""
+            if fp and Path(fp).is_file():
+                fi = file_info(Path(fp))
+                fi["title"] = x["title"]
+                files.append(fi)
+        msg = ("وجدت %d ملفًا مطابقًا لـ «%s»:" % (len(files), q)) if files else "لم أجد ملفًا مطابقًا لـ «%s» في المكتبة وفهرس الجهاز." % q
+        mid = db.add_message(cid, "assistant", msg, {"files": [f["path"] for f in files]})
+        h.sse("token", {"t": msg})
+        h.sse("done", {"id": mid, "files": files})
+        return
+
     intent = cmd if cmd in ("word", "pptx", "xlsx", "image") else assistant.detect_intent(text)
     query = rest if cmd else text
+    strict = bool(d.get("strict", db.get_setting("strict_mode", True))) and d.get("use_library", True) and intent is None
     try:
         if intent == "image":
             h.sse("status", {"t": "يصمم الصورة…"})
@@ -784,14 +960,27 @@ def api_chat_send(h, cid):
             h.sse("token", {"t": msg})
             h.sse("done", {"id": mid, "file": file_info(out)})
             return
-        msgs, sources = assistant.build_chat(cid, query, d.get("use_library", True), d.get("item_ids"), intent)
-        h.sse("meta", {"sources": [{"id": s["id"], "title": s["title"]} for s in sources], "intent": intent})
+        msgs, sources = assistant.build_chat(cid, query, d.get("use_library", True), d.get("item_ids"), intent, strict=strict)
+        h.sse("meta", {"sources": [{"id": s["id"], "title": s["title"]} for s in sources], "intent": intent, "strict": strict})
+        if strict and not sources and assistant.looks_like_question(query):
+            # nothing in the user's files: say so instead of letting the model guess
+            msg = ("لم أجد في الملفات المفهرسة ما يجيب عن ذلك، لذلك لن أخمّن إجابة.\n\n"
+                   "- أضف المستندات المتعلقة من «الإدخال والمسح» أو فعّل «فهرس الجهاز» لمجلداتك.\n"
+                   "- أو أوقف «المرجع الصارم» من شريط الكتابة لطلب صياغة أو رأي عام.")
+            mid = db.add_message(cid, "assistant", msg, {"strict": True, "no_source": True})
+            h.sse("token", {"t": msg})
+            h.sse("done", {"id": mid, "verify": {"ok": True, "checked": 0, "unverified": [], "no_source": True}})
+            return
         full = []
-        for piece in llm.stream(msgs, max_tokens=int(d.get("max_tokens", 2048))):
+        for piece in llm.stream(msgs, max_tokens=int(d.get("max_tokens", 2048)), temperature=0.1 if strict else None):
             full.append(piece)
             h.sse("token", {"t": piece})
         answer = "".join(full).strip()
-        meta = {"sources": [{"id": s["id"], "title": s["title"]} for s in sources], "intent": intent}
+        allowed = [s["text"] for s in sources] + [query, assistant.org_block(), "\n".join(f["text"] for f in db.list_facts()),
+                   "\n".join(m["content"] for m in db.chat_messages(cid)[-8:] if m["role"] == "user"),
+                   time.strftime("%Y/%m/%d"), time.strftime("%Y")]
+        check = verify.check(answer, *allowed)
+        meta = {"sources": [{"id": s["id"], "title": s["title"]} for s in sources], "intent": intent, "verify": check, "strict": strict}
         out = None
         if intent in ("word", "pptx", "xlsx"):
             h.sse("status", {"t": "يجهز الملف…"})
@@ -804,7 +993,7 @@ def api_chat_send(h, cid):
             except Exception as e:
                 meta["file_error"] = str(e)
         mid = db.add_message(cid, "assistant", answer, meta)
-        h.sse("done", {"id": mid, "file": file_info(out) if out else None, "file_error": meta.get("file_error")})
+        h.sse("done", {"id": mid, "file": file_info(out) if out else None, "file_error": meta.get("file_error"), "verify": check})
     except Exception as e:
         h.sse("error", {"error": str(e)})
 
@@ -915,7 +1104,13 @@ def api_letter_draft(h):
             full.append(piece)
             h.sse("token", {"t": piece})
         military = t.get("category") == "military" or db.get_setting("correspondence_style") == "military"
-        h.sse("done", {"text": assistant.clean_draft("".join(full), t.get("doc_type") or "letter", military)})
+        draft = assistant.clean_draft("".join(full), t.get("doc_type") or "letter", military)
+        fields = d.get("fields", {}) or {}
+        check = verify.check(draft, data, assistant.org_block(), "\n".join(str(v) for v in fields.values()),
+                             time.strftime("%Y/%m/%d"))
+        check["missing"] = verify.missing_values(draft, fields if t.get("doc_type") != "record" else
+                                                 {k: v for k, v in fields.items() if k in ("اليوم", "التاريخ (هجري)")})
+        h.sse("done", {"text": draft, "verify": check})
     except Exception as e:
         h.sse("error", {"error": str(e)})
 
@@ -938,6 +1133,7 @@ def api_letter_save(h):
     d = h.body_json()
     text = d.get("text", "")
     title = d.get("title") or "خطاب"
+    security.audit("حفظ خطاب", title)
     iid = db.add_item(kind="letter", title=title, content=text, source="الخطابات", category=d.get("template", ""),
                       size=len(text.encode("utf-8")))
     out = None
@@ -1178,6 +1374,7 @@ def api_sd(h):
 @route("POST", "/backup")
 def api_backup(h):
     config.ensure_dirs()
+    security.audit("نسخة احتياطية")
     out = config.OUTPUT_DIR / ("نسخة احتياطية AIK3 %s.zip" % time.strftime("%Y-%m-%d %H%M"))
     src = db.conn()
     snap = config.DATA_DIR / "backup-snapshot.db"

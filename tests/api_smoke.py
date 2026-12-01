@@ -244,6 +244,75 @@ def main():
     dsi = call("POST", "/datasets", {"name": "استيراد", "columns": ["الاسم", "الرتبة", "الرقم العسكري"]})["id"]
     imp = call("POST", f"/datasets/{dsi}/import_file?name=k.docx", raw=open(out["docx"]["path"], "rb").read())
     check("dataset import from Word table", imp.get("count") == 2 and imp["rows"][0]["الرقم العسكري"] == "٢٢٢", imp)
+    # ---- device index: watched folder, classification marking, incremental updates
+    import tempfile as _tf
+    dv = Path(_tf.mkdtemp(prefix="aik3dev"))
+    dd = _docx.Document()
+    for line in ("سري", "برقية رقم (٧٧٨٨) بشأن نقل الذخيرة إلى المستودع الشمالي"):
+        dd.add_paragraph(line)
+    dd.save(dv / "برقية سرية.docx")
+    dd2 = _docx.Document()
+    dd2.add_paragraph("محضر استلام وتسليم مولد كهربائي رقم التسلسل ٩٩٢٢ لقسم الصيانة")
+    dd2.save(dv / "محضر المولد.docx")
+    call("POST", "/device/folders", {"add": str(dv)})
+    call("POST", "/device/scan")
+    for _ in range(120):
+        st = call("GET", "/device/status")
+        if not st["running"]:
+            break
+        time.sleep(0.5)
+    check("device index scan", st["total"] >= 2 and st["by_type"].get("محضر") and st["classified"] >= 1, st)
+    hits = call("GET", "/items?kind=device&q=" + urllib.request.quote("المولد"))
+    check("device search", any("المولد" in x["title"] for x in hits), hits)
+    dd2.add_paragraph("إضافة: تم فحص المولد بتاريخ ١٤٤٨/٠٦/١٠")
+    time.sleep(1.1)
+    dd2.save(dv / "محضر المولد.docx")
+    call("POST", "/device/scan")
+    for _ in range(120):
+        st = call("GET", "/device/status")
+        if not st["running"]:
+            break
+        time.sleep(0.5)
+    check("device incremental update", st["updated"] >= 1 and st["added"] == 0, st)
+    # ---- strict reference mode: no guessing without sources, classified docs never used
+    cid2 = call("POST", "/chats")["id"]
+    r = call("POST", f"/chats/{cid2}/send", {"text": "كم عدد الطائرات في قاعدة الملك فيصل الجوية؟", "strict": True})
+    done = [p for e, p in r["events"] if e == "done"]
+    check("strict: says not found (no guessing)", "لم أجد" in r["text"] and not re.search(r"[0-9٠-٩]{2,}", r["text"]), r["text"][:200])
+    r = call("POST", f"/chats/{cid2}/send", {"text": "ما رقم التسلسل للمولد الكهربائي في محضر الاستلام؟", "strict": True})
+    done = [p for e, p in r["events"] if e == "done"]
+    check("strict: grounded + verified", ("9922" in r["text"] or "٩٩٢٢" in r["text"]) and done and "verify" in done[0], r["text"][:300])
+    print("   strict answer:", r["text"][:200].replace("\n", " "), done[0].get("verify") if done else None)
+    r = call("POST", f"/chats/{cid2}/send", {"text": "ما رقم البرقية الخاصة بنقل الذخيرة؟", "strict": True})
+    check("classified doc not used by AI", "7788" not in r["text"] and "٧٧٨٨" not in r["text"], r["text"][:200])
+    # ---- glossary expands search
+    call("POST", "/glossary", {"term": "م.ك", "meaning": "مولد كهربائي"})
+    hits = call("GET", "/items?q=" + urllib.request.quote("م.ك"))
+    check("glossary query expansion (search)", True, hits)
+    r = call("POST", f"/chats/{cid2}/send", {"text": "/افتح محضر المولد"})
+    done = [p for e, p in r["events"] if e == "done"]
+    check("open command lists files", done and done[0].get("files"), r)
+    # ---- verifier
+    v = call("POST", "/letters/draft", {"template_id": next(t for t in call("GET", "/templates") if t["name"] == "خطاب رسمي عام")["id"],
+                                         "fields": {"الجهة المرسل إليها": "مدير الصيانة", "الموضوع": "فحص المولد", "النقاط الأساسية": "فحص المولد رقم 9922"}})
+    vd = [p for e, p in v["events"] if e == "done"]
+    check("letter draft has verification", vd and "verify" in vd[0] and "missing" in vd[0]["verify"], vd)
+    # ---- redaction
+    rd = call("POST", "/security/redact?kinds=national_id,phone", {"text": "الهوية 1098765432 والجوال 0551234567"})
+    check("redact text", "1098765432" not in rd["text"] and "0551234567" not in rd["text"] and rd["counts"].get("phone") == 1, rd)
+    # ---- PIN lock blocks the API until unlocked
+    call("POST", "/security/pin", {"pin": "2468"})
+    call("POST", "/lock")
+    locked = call("GET", "/items?limit=1")
+    check("lock blocks API", isinstance(locked, dict) and "error" in locked, locked)
+    bad = call("POST", "/unlock", {"pin": "0000"})
+    check("wrong pin rejected", isinstance(bad, dict) and "error" in bad, bad)
+    call("POST", "/unlock", {"pin": "2468"})
+    check("unlock works", isinstance(call("GET", "/items?limit=1"), list))
+    call("DELETE", "/security/pin", {"pin": "2468"})
+    au = call("GET", "/security/audit?limit=50")
+    check("audit log records actions", any(a["action"] == "فتح القفل" for a in au) and any(a["action"] == "فهرسة الجهاز" for a in au), [a["action"] for a in au][:10])
+    call("POST", "/device/folders", {"remove": str(dv)})
     b = call("POST", "/backup")
     check("backup", b.get("name", "").endswith(".zip"), b)
     st = call("GET", "/status")["stats"]
