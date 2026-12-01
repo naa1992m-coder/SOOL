@@ -363,7 +363,8 @@ def api_device_folders(h):
         if not Path(p).is_dir():
             raise ApiError("المجلد غير موجود: %s" % p)
         low = p.lower()
-        if any(x in low for x in ("\\windows", "program files", "programdata", "\\appdata")) or low.rstrip("\\/") in ("c:", "/"):
+        rp = Path(p).resolve()
+        if any(x in low for x in ("\\windows", "program files", "programdata", "\\appdata")) or rp.parent == rp:
             raise ApiError("لا يُسمح بفهرسة مجلدات النظام أو جذر القرص كاملًا. اختر مجلدات عملك.")
         if p not in folders:
             folders.append(p)

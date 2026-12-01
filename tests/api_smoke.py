@@ -245,8 +245,10 @@ def main():
     imp = call("POST", f"/datasets/{dsi}/import_file?name=k.docx", raw=open(out["docx"]["path"], "rb").read())
     check("dataset import from Word table", imp.get("count") == 2 and imp["rows"][0]["الرقم العسكري"] == "٢٢٢", imp)
     # ---- device index: watched folder, classification marking, incremental updates
-    import tempfile as _tf
-    dv = Path(_tf.mkdtemp(prefix="aik3dev"))
+    import uuid as _uuid
+    # a normal work folder (system/AppData/temp locations are refused by design)
+    dv = Path(__file__).resolve().parent / ("_device_test_" + _uuid.uuid4().hex[:6])
+    dv.mkdir()
     dd = _docx.Document()
     for line in ("سري", "برقية رقم (٧٧٨٨) بشأن نقل الذخيرة إلى المستودع الشمالي"):
         dd.add_paragraph(line)
@@ -254,7 +256,10 @@ def main():
     dd2 = _docx.Document()
     dd2.add_paragraph("محضر استلام وتسليم مولد كهربائي رقم التسلسل ٩٩٢٢ لقسم الصيانة")
     dd2.save(dv / "محضر المولد.docx")
-    call("POST", "/device/folders", {"add": str(dv)})
+    added = call("POST", "/device/folders", {"add": str(dv)})
+    check("device folder added", str(dv) in added.get("folders", []), added)
+    sysadd = call("POST", "/device/folders", {"add": "C:\\Windows" if sys.platform.startswith("win") else "/"})
+    check("system folders refused", "error" in sysadd, sysadd)
     call("POST", "/device/scan")
     for _ in range(120):
         st = call("GET", "/device/status")
@@ -313,6 +318,9 @@ def main():
     au = call("GET", "/security/audit?limit=50")
     check("audit log records actions", any(a["action"] == "فتح القفل" for a in au) and any(a["action"] == "فهرسة الجهاز" for a in au), [a["action"] for a in au][:10])
     call("POST", "/device/folders", {"remove": str(dv)})
+    for f in dv.iterdir():
+        f.unlink()
+    dv.rmdir()
     b = call("POST", "/backup")
     check("backup", b.get("name", "").endswith(".zip"), b)
     st = call("GET", "/status")["stats"]
