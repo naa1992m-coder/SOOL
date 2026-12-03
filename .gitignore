@@ -3,3 +3,16 @@ __pycache__/
 /aik3-build/
 *.gguf
 *.exe
+
+# Next.js / Node
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+.vercel/
+
+# Secrets
+.env
+.env*.local
+.env.production
