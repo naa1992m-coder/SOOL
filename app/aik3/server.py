@@ -7,11 +7,10 @@ import threading
 import time
 import traceback
 import urllib.parse
-import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import assistant, briefing, config, db, device_index, forms, imaging, ingest, llm, office, security, verify, winsys
+from . import assistant, backup, briefing, config, db, device_index, forms, imaging, ingest, llm, models, office, security, verify, winsys
 
 TOKEN = secrets.token_urlsafe(24)
 LAST_PING = [time.time()]
@@ -199,7 +198,7 @@ def api_status(h):
     return {"engine": llm.status(), "stats": db.stats(), "version": config.VERSION, "windows": config.IS_WINDOWS,
             "output_dir": str(config.OUTPUT_DIR), "data_dir": str(config.DATA_DIR), "sd": imaging.sd_available(),
             "copyright": config.COPYRIGHT, "org_logo": _org_logo_info(), "org_logo2": _org_logo_info(config.ORG_LOGO2),
-            "locked": security.STATE["locked"], "has_pin": security.has_pin()}
+            "locked": security.STATE["locked"], "has_pin": security.has_pin(), "restore_pending": backup.pending()}
 
 
 def _org_logo_info(p=None):
@@ -1371,25 +1370,83 @@ def api_sd(h):
     return file_info(out)
 
 
-# ====================================================================== backup
+# ====================================================================== backup / restore
 @route("POST", "/backup")
 def api_backup(h):
-    config.ensure_dirs()
-    security.audit("نسخة احتياطية")
-    out = config.OUTPUT_DIR / ("نسخة احتياطية AIK3 %s.zip" % time.strftime("%Y-%m-%d %H%M"))
-    src = db.conn()
-    snap = config.DATA_DIR / "backup-snapshot.db"
-    import sqlite3
-    dst = sqlite3.connect(str(snap))
-    src.backup(dst)
-    dst.close()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        z.write(snap, "aik3.db")
-        for p in config.FILES_DIR.rglob("*"):
-            if p.is_file():
-                z.write(p, "files/" + str(p.relative_to(config.FILES_DIR)))
-    snap.unlink()
+    d = h.body_json()
+    password = (d.get("password") or "").strip()
+    if password and len(password) < 6:
+        raise ApiError("كلمة المرور قصيرة (6 أحرف على الأقل).")
+    out = backup.create(password, bool(d.get("include_models")))
+    security.audit("نسخة احتياطية" + (" محمية بكلمة مرور" if password else ""))
     return file_info(out)
+
+
+@route("POST", "/restore")
+def api_restore(h):
+    """Body: the backup file bytes, or JSON {path} from the file picker. Password in X-Backup-Password (url-encoded)."""
+    password = urllib.parse.unquote(h.headers.get("X-Backup-Password") or "")
+    if (h.headers.get("Content-Type") or "").startswith("application/json"):
+        p = Path((h.body_json().get("path") or "").strip())
+        if not p.is_file():
+            raise ApiError("الملف غير موجود.")
+        blob = p.read_bytes()
+    else:
+        blob = h.body_bytes()
+    try:
+        manifest = backup.stage(blob, password)
+    except PermissionError as e:
+        raise ApiError(str(e), 401)
+    except ValueError as e:
+        raise ApiError(str(e))
+    security.audit("تجهيز استعادة نسخة احتياطية")
+    return {"ok": True, "pending": True, "version": manifest.get("version"), "created": manifest.get("created"),
+            "message": "جُهّزت الاستعادة. أعد تشغيل التطبيق لتطبيقها؛ ستُحفظ بياناتك الحالية في مجلد before-restore."}
+
+
+@route("POST", "/restore/pick")
+def api_restore_pick(h):
+    files = winsys.pick_files(multi=False, kind="backup")
+    return {"path": files[0] if files else ""}
+
+
+@route("DELETE", "/restore")
+def api_restore_cancel(h):
+    p = config.DATA_DIR / backup.PENDING
+    if p.exists():
+        p.unlink()
+    return {"ok": True}
+
+
+# ====================================================================== models
+@route("GET", "/models")
+def api_models(h):
+    return models.info()
+
+
+@route("POST", "/models/pick")
+def api_models_pick(h):
+    files = winsys.pick_files(multi=False, kind="model")
+    return {"path": files[0] if files else ""}
+
+
+@route("POST", "/models/select")
+def api_models_select(h):
+    path = h.body_json().get("path", "")
+    try:
+        st = models.select(path)
+    except (FileNotFoundError, ValueError) as e:
+        raise ApiError(str(e))
+    security.audit("تغيير النموذج", path or "النموذج المرفق")
+    return {"engine": st, "current": str(llm.model_path() or "")}
+
+
+@route("POST", "/models/benchmark")
+def api_models_benchmark(h):
+    try:
+        return models.benchmark()
+    except RuntimeError as e:
+        raise ApiError(str(e), 503)
 
 
 # ====================================================================== server lifecycle

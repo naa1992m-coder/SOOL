@@ -113,7 +113,15 @@ def reveal(path: str) -> None:
         open_path(str(Path(path).parent))
 
 
-def pick_files(multi: bool = True, folder: bool = False) -> list[str]:
+_PICK_KINDS = {
+    "docs": ("اختر ملفات لإضافتها إلى المكتبة",
+             "كل الملفات المدعومة|*.pdf;*.docx;*.doc;*.pptx;*.xlsx;*.xlsm;*.csv;*.txt;*.md;*.json;*.html;*.htm;*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.gif;*.webp|كل الملفات|*.*"),
+    "model": ("اختر ملف النموذج (.gguf)", "نماذج GGUF|*.gguf|كل الملفات|*.*"),
+    "backup": ("اختر ملف النسخة الاحتياطية", "نسخ ك3 الاحتياطية|*.zip;*.aik3backup|كل الملفات|*.*"),
+}
+
+
+def pick_files(multi: bool = True, folder: bool = False, kind: str = "docs") -> list[str]:
     """Native Windows open-file / folder dialog."""
     if not config.IS_WINDOWS:
         return []
@@ -129,11 +137,13 @@ def pick_files(multi: bool = True, folder: bool = False) -> list[str]:
         script = (
             "Add-Type -AssemblyName System.Windows.Forms\n"
             "$d = New-Object System.Windows.Forms.OpenFileDialog\n"
-            "$d.Title = 'اختر ملفات لإضافتها إلى المكتبة'\n"
+            "$d.Title = '%s'\n"
             "$d.Multiselect = %s\n"
-            "$d.Filter = 'كل الملفات المدعومة|*.pdf;*.docx;*.pptx;*.xlsx;*.xlsm;*.csv;*.txt;*.md;*.json;*.html;*.htm;*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.gif;*.webp|كل الملفات|*.*'\n"
+            "$d.Filter = '%s'\n"
             "$f = New-Object System.Windows.Forms.Form -Property @{TopMost=$true; ShowInTaskbar=$false}\n"
-            "if ($d.ShowDialog($f) -eq 'OK') { $d.FileNames -join \"`n\" }\n") % ("$true" if multi else "$false")
+            "if ($d.ShowDialog($f) -eq 'OK') { $d.FileNames -join \"`n\" }\n") % (
+                _PICK_KINDS.get(kind, _PICK_KINDS["docs"])[0], "$true" if multi else "$false",
+                _PICK_KINDS.get(kind, _PICK_KINDS["docs"])[1])
     r = _powershell(script, timeout=3600, sta=True)
     return [line for line in _decode(r.stdout).splitlines() if line.strip()]
 

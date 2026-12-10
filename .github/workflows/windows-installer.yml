@@ -33,7 +33,7 @@ jobs:
           mkdir -p dl wheels model
           curl -sSfL -o dl/python.nupkg "https://api.nuget.org/v3-flatcontainer/python/$PYTHON_NUGET/python.$PYTHON_NUGET.nupkg"
           pip download --no-deps --only-binary=:all: --platform win_amd64 --python-version 3.12 --implementation cp --abi cp312 --abi abi3 --abi none -d wheels \
-            pymupdf python-docx python-pptx openpyxl pillow arabic-reshaper python-bidi lxml typing_extensions XlsxWriter et-xmlfile
+            pymupdf python-docx python-pptx openpyxl pillow arabic-reshaper python-bidi lxml typing_extensions XlsxWriter et-xmlfile cryptography cffi pycparser
           curl -sSfL --retry 4 -o model/model.gguf "$MODEL_URL"
           echo "$MODEL_SHA256  model/model.gguf" | sha256sum -c -
           mv model/model.gguf model/Qwen3.5-2B-Q4_K_M.gguf

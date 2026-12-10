@@ -19,7 +19,7 @@ MODEL="${MODEL:-/home/user/aik3-build/model/Qwen3.5-2B-Q4_K_M.gguf}"
 OUT="${OUT:-/home/user/aik3-build/out}"
 VERSION="$(python3 -c "import sys; sys.path.insert(0,'$ROOT/app'); from aik3.config import VERSION; print(VERSION)")"
 STAGE="$OUT/stage"
-KEEP_WHEELS="pymupdf python_docx python_pptx openpyxl pillow arabic_reshaper python_bidi lxml typing_extensions xlsxwriter et_xmlfile"
+KEEP_WHEELS="pymupdf python_docx python_pptx openpyxl pillow arabic_reshaper python_bidi lxml typing_extensions xlsxwriter et_xmlfile cryptography cffi pycparser"
 
 echo "== AIK3 $VERSION"
 mkdir -p "$OUT"

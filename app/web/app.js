@@ -16,8 +16,8 @@ function fmtSize(n) { if (!n) return ""; const u = ["بايت", "ك.ب", "م.ب"
 function fmtDate(t) { if (!t) return ""; const d = new Date(t * 1000); return d.toLocaleDateString("ar-SA-u-ca-gregory-nu-latn", { year: "numeric", month: "short", day: "numeric" }) + " " + d.toLocaleTimeString("ar-SA-u-nu-latn", { hour: "2-digit", minute: "2-digit" }); }
 function debounce(fn, ms = 300) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 
-async function api(method, path, body, raw) {
-  const opt = { method, headers: { "X-Token": TOKEN } };
+async function api(method, path, body, raw, extra) {
+  const opt = { method, headers: { "X-Token": TOKEN, ...(extra || {}) } };
   if (raw !== undefined) { opt.body = raw; opt.headers["Content-Type"] = "application/octet-stream"; }
   else if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers["Content-Type"] = "application/json"; }
   const r = await fetch("/api" + path, opt);
@@ -1309,9 +1309,11 @@ VIEWS.settings = async view => {
       <div class="row"><span class="chip ${e.status === "ready" ? "" : "gray"}">${{ ready: "جاهز", starting: "يُحمَّل", stopped: "متوقف", error: "خطأ" }[e.status]}</span><b>${esc(e.model || "—")}</b><span class="spacer"></span><button class="btn sm" id="eng-restart">إعادة تشغيل</button></div>
       ${e.error ? `<div class="small mt" style="color:var(--danger)">${esc(e.error)}</div>` : ""}
       <div class="grid g3 mt"><label class="f">عدد الأنوية (0 = تلقائي)<input class="in" type="number" data-s="threads" value="${esc(s.threads)}"></label><label class="f">طول السياق<select class="in" data-s="ctx_size">${[4096, 8192, 16384, 32768].map(n => `<option ${+s.ctx_size === n ? "selected" : ""}>${n}</option>`).join("")}</select></label><label class="f">الإبداع (0-1)<input class="in" type="number" step="0.1" min="0" max="1" data-s="temperature" value="${esc(s.temperature)}"></label></div>
-      <label class="f mt">ملف نموذج مخصص (.gguf) — اتركه فارغًا لاستخدام المرفق<input class="in" data-s="model_path" value="${esc(s.model_path)}" placeholder="C:\\Models\\model.gguf" style="direction:ltr"></label>
-      <div class="small muted mt">لجهاز Core i7 مع ذاكرة 16 جيجابايت يمكن استخدام نموذج أكبر (4–8 مليار) لجودة أعلى في الخطابات.</div>
-      <div class="row end mt"><button class="btn primary" id="s-save2">${icon("check")} حفظ وتطبيق</button></div></div>
+      <label class="f mt">ملف نموذج مخصص (.gguf) <span>— مسار ملف على جهازك وليس رابطًا؛ اتركه فارغًا لاستخدام المرفق</span>
+        <div class="row" style="gap:6px"><input class="in" id="mdl-path" data-s="model_path" value="${esc(s.model_path)}" placeholder="C:\\Models\\Qwen3.5-4B-Q4_K_M.gguf" style="direction:ltr;flex:1"><button class="btn" id="mdl-pick" type="button">${icon("folder")} اختيار ملف…</button></div></label>
+      <div class="row end mt"><button class="btn" id="mdl-bench">${icon("bolt")} اختبار السرعة</button><button class="btn primary" id="s-save2">${icon("check")} حفظ وتطبيق</button></div>
+      <div id="mdl-bench-out" class="small mt"></div></div>
+    <div class="card"><h3>${icon("bolt")} مدير النماذج</h3><div id="mdl-mgr" class="small">جارٍ فحص الجهاز…</div></div>
     <div class="card"><h3>${icon("scan")} التعرف على النص (OCR) والمسح</h3><div id="ocr-st" class="small">جارٍ الفحص…</div>
       <div class="row mt"><button class="btn" id="ocr-install">تثبيت حزمة التعرف على النص العربي</button></div>
       <div class="small muted mt">يعتمد التطبيق على محرك التعرف المدمج في ويندوز والماسح عبر WIA — لا يحتاج برامج إضافية.</div></div>
@@ -1322,7 +1324,15 @@ VIEWS.settings = async view => {
     <div class="card"><h3>${icon("folder")} البيانات والنسخ الاحتياطي</h3>
       <div class="small">مجلد البيانات والمكتبة: <code style="direction:ltr;display:inline-block">${esc(st.data_dir)}</code></div>
       <div class="small mt">مجلد الملفات المُنشأة: <code style="direction:ltr;display:inline-block">${esc(st.output_dir)}</code></div>
-      <div class="row mt"><button class="btn" id="bk">${icon("import")} إنشاء نسخة احتياطية</button></div><div id="bk-out" class="mt"></div></div>
+      <p class="small muted">النسخة الاحتياطية تشمل: المكتبة والملفات، النماذج والصيغ المحفوظة، الذاكرة والمصطلحات، الإيجازات، الشعارات، والإعدادات — لنقلها إلى جهاز آخر في ملف واحد.</p>
+      <div class="grid g2"><label class="f">كلمة مرور لتشفير النسخة (اختياري، 6 أحرف فأكثر)<input class="in" type="password" id="bk-pw" autocomplete="new-password"></label>
+        <label class="row small" style="align-self:end"><input type="checkbox" id="bk-models"> تضمين النماذج الإضافية (حجم كبير)</label></div>
+      <div class="row mt"><button class="btn primary" id="bk">${icon("import")} إنشاء نسخة احتياطية</button></div><div id="bk-out" class="mt"></div>
+      <h4 class="mt">استعادة نسخة احتياطية</h4>
+      ${st.restore_pending ? `<div class="row"><span class="chip">استعادة جاهزة — أعد تشغيل التطبيق لتطبيقها</span><button class="btn sm" id="rs-cancel">إلغاء الاستعادة</button></div>` : ""}
+      <p class="small muted">تُستبدل بيانات هذا الجهاز بمحتوى النسخة عند إعادة التشغيل، وتُحفظ بياناتك الحالية تلقائيًا في مجلد <code>before-restore</code> داخل مجلد البيانات.</p>
+      <div class="grid g2"><label class="f">كلمة مرور النسخة (إن كانت محمية)<input class="in" type="password" id="rs-pw" autocomplete="off"></label></div>
+      <div class="row mt"><input type="file" id="rs-file" accept=".zip,.aik3backup" hidden><button class="btn" id="rs-btn">${icon("folder")} اختيار ملف النسخة واستعادتها</button></div><div id="rs-out" class="small mt"></div></div>
     <div class="card"><h3>${icon("gear")} حول التطبيق</h3><div class="row"><img src="/static/logo.png" style="width:56px;height:56px"><div><b>ك3 — المساعد الذكي والمكتبة</b><div class="small muted">الإصدار ${esc(window.AIK3.version)} (نسخة تجريبية)</div></div></div>
       <p class="small"><b>${esc(st.copyright || "© 2026 ناصر مشيخي — جميع الحقوق محفوظة")}</b><br>يعمل محليًا بالكامل: لا تُرسل بياناتك لأي جهة. جدار ويندوز يمنع المحرك من الاتصال بالإنترنت.</p>
       <div class="row"><label class="f">المظهر<select class="in" data-s="theme"><option value="auto">تلقائي</option><option value="light">فاتح</option><option value="dark">داكن</option></select></label><span class="spacer"></span><button class="btn danger" id="quit">إغلاق التطبيق</button></div></div></div>`));
@@ -1349,7 +1359,58 @@ VIEWS.settings = async view => {
   $("#lg2-del").onclick = async () => { await DEL("/branding/logo2"); await refreshStatus(); showLogo2(); };
   $("[data-s=theme]").onchange = e => save(e.currentTarget);
   $("#eng-restart").onclick = e => busy(e.currentTarget, async () => { await POST("/engine/restart"); toast("يعاد تشغيل النموذج…"); });
-  $("#bk").onclick = e => busy(e.currentTarget, async () => { $("#bk-out").innerHTML = fileCard(await POST("/backup")); });
+  $("#bk").onclick = e => busy(e.currentTarget, async () => {
+    const pw = $("#bk-pw").value;
+    if (pw && pw.length < 6) throw new Error("كلمة المرور قصيرة (6 أحرف على الأقل).");
+    $("#bk-out").innerHTML = fileCard(await POST("/backup", { password: pw, include_models: $("#bk-models").checked }));
+    if (pw) toast("احفظ كلمة المرور في مكان آمن — لا يمكن استعادة النسخة بدونها.", "ok");
+  });
+  const restoreDone = r => { $("#rs-out").innerHTML = `<b>${esc(r.message)}</b><br>إصدار النسخة: ${esc(r.version || "")} — تاريخها: ${esc(fmtDate(r.created))}`; refreshStatus(); };
+  const rsHeaders = () => ({ "X-Backup-Password": encodeURIComponent($("#rs-pw").value || "") });
+  $("#rs-btn").onclick = e => busy(e.currentTarget, async () => {
+    if (!confirm("استعادة نسخة احتياطية ستستبدل بيانات هذا الجهاز عند إعادة التشغيل (مع حفظ نسخة من بياناتك الحالية). متابعة؟")) return;
+    if (st.windows) {
+      const p = (await POST("/restore/pick")).path;
+      if (!p) return;
+      restoreDone(await api("POST", "/restore", { path: p }, undefined, rsHeaders()));
+    } else $("#rs-file").click();
+  });
+  $("#rs-file").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { restoreDone(await api("POST", "/restore", undefined, f, rsHeaders())); } catch (er) { toast(er.message, "err"); } };
+  if ($("#rs-cancel")) $("#rs-cancel").onclick = async () => { await DEL("/restore"); toast("أُلغيت الاستعادة", "ok"); go("settings"); };
+  // ---- model manager
+  $("#mdl-pick").onclick = e => busy(e.currentTarget, async () => {
+    if (!st.windows) throw new Error("اختيار الملف متاح على ويندوز؛ اكتب المسار يدويًا.");
+    const p = (await POST("/models/pick")).path; if (p) $("#mdl-path").value = p;
+  });
+  $("#mdl-bench").onclick = e => busy(e.currentTarget, async () => {
+    $("#mdl-bench-out").textContent = "جارٍ القياس… (قد يستغرق دقيقة)";
+    const b = await POST("/models/benchmark");
+    $("#mdl-bench-out").innerHTML = `النموذج <b>${esc(b.model || "")}</b>: <b>${b.tokens_per_sec}</b> رمز/ثانية — <b>${esc(b.verdict)}</b> (قراءة الطلب ${b.prompt_ms} ملي ثانية، الإجمالي ${b.seconds} ثانية)`;
+  });
+  const useModel = (path, btn) => busy(btn, async () => {
+    const r = await POST("/models/select", { path });
+    $("#mdl-path").value = path; state.settings.model_path = path;
+    toast("يُحمَّل النموذج: " + (r.engine.model || "المرفق"), "ok"); await refreshStatus(); loadModels();
+  });
+  const copyText = async txt => { try { await navigator.clipboard.writeText(txt); } catch { const t = document.createElement("textarea"); t.value = txt; document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); } toast("نُسخ الرابط — الصقه في المتصفح لتنزيل الملف", "ok"); };
+  const loadModels = async () => {
+    const m = await GET("/models"), box = $("#mdl-mgr");
+    const cur = (m.current || "").toLowerCase();
+    box.innerHTML = `<div>المعالج: <b style="direction:ltr;display:inline-block">${esc(m.cpu || "—")}</b> — ${m.cores} نواة — الذاكرة: <b>${m.ram_gb || "؟"} جيجابايت</b>${m.best ? ` — الأنسب لجهازك: <b>${esc(m.best)}</b>` : ""}</div>
+      <h4 class="mt">النماذج الموجودة على هذا الجهاز</h4>
+      ${m.found.length ? `<table class="grid-t"><tr><th>الملف</th><th>الحجم</th><th></th></tr>${m.found.map((f, i) => `<tr><td style="direction:ltr;text-align:right"><b>${esc(f.name)}</b>${f.bundled ? ` <span class="chip gray">المرفق</span>` : ""}${f.valid ? "" : ` <span class="chip gray">غير صالح</span>`}<div class="muted" style="font-size:11px">${esc(f.path)}</div></td><td>${f.size_gb} ج.ب</td>
+        <td>${f.path.toLowerCase() === cur ? `<span class="chip">قيد الاستخدام</span>` : f.valid ? `<button class="btn sm" data-use="${i}">استخدام</button>` : ""}</td></tr>`).join("")}</table>` : `<div class="muted">لم يُعثر على نماذج إضافية في مجلد التنزيلات أو المستندات أو سطح المكتب أو C:\\Models.</div>`}
+      <div class="row mt"><button class="btn sm" id="mdl-default">العودة إلى النموذج المرفق</button><button class="btn sm" id="mdl-rescan">إعادة البحث</button></div>
+      <h4 class="mt">نماذج موصى بها (تنزيل يدوي من جهاز متصل بالإنترنت)</h4>
+      ${m.recommended.map((r, i) => `<div style="padding:10px;margin:6px 0;border:1px solid var(--line);border-radius:10px;${r.fits ? "" : "opacity:.6"}"><div class="row"><b>${esc(r.name)}</b><span class="chip gray">${r.size_gb} ج.ب</span><span class="chip ${r.fits ? "" : "gray"}">يحتاج ${r.min_ram} ج.ب رام${r.fits ? " ✔" : " — ذاكرتك لا تكفي"}</span><span class="spacer"></span><button class="btn sm" data-copy="${i}">نسخ رابط التنزيل</button></div>
+        <div class="muted" style="margin-top:4px">${esc(r.note)}</div><code style="direction:ltr;display:block;font-size:11px;word-break:break-all;margin-top:4px">${esc(r.url)}</code></div>`).join("")}
+      <div class="muted mt">الخطوات: ١) نزّل الملف ٢) ضعه في <code>C:\\Models</code> أو مجلد التنزيلات ٣) اضغط «إعادة البحث» ثم «استخدام». يمكن نقله بذاكرة USB إلى الأجهزة غير المتصلة بالإنترنت.</div>`;
+    box.querySelectorAll("[data-use]").forEach(b => b.onclick = () => useModel(m.found[+b.dataset.use].path, b));
+    box.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copyText(m.recommended[+b.dataset.copy].url));
+    $("#mdl-default").onclick = e => useModel("", e.currentTarget);
+    $("#mdl-rescan").onclick = e => busy(e.currentTarget, loadModels);
+  };
+  loadModels().catch(er => { $("#mdl-mgr").textContent = er.message; });
   $("#quit").onclick = async () => { if (confirm("إغلاق التطبيق؟")) { await POST("/quit"); document.body.innerHTML = `<div class="empty" style="padding-top:30vh">أُغلق التطبيق. يمكنك إغلاق هذه النافذة.</div>`; window.close(); } };
   $("#ocr-install").onclick = e => busy(e.currentTarget, async () => toast((await POST("/ocr/install")).message, "ok"));
   GET("/ocr/langs").then(l => { $("#ocr-st").innerHTML = !st.windows ? "متاح على ويندوز فقط." : l.length ? `لغات التعرف المثبتة: <b>${esc(l.join("، "))}</b> ${l.some(x => x.startsWith("ar")) ? "✔ العربية مدعومة" : `<br><span style="color:var(--danger)">العربية غير مثبتة — اضغط الزر أدناه أو ثبّت اللغة العربية من إعدادات ويندوز.</span>`}` : "لم يُعثر على محرك تعرف."; }).catch(() => {});

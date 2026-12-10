@@ -19,7 +19,7 @@ if sys.stdout is None or sys.stderr is None or not sys.stdout.isatty():
     _log = open(config.LOG_DIR / "app.log", "a", encoding="utf-8", buffering=1)
     sys.stdout = sys.stderr = _log
 
-from aik3 import db, device_index, llm, security, server  # noqa: E402
+from aik3 import backup, db, device_index, llm, security, server  # noqa: E402
 import threading  # noqa: E402
 
 INSTANCE = config.DATA_DIR / "instance.json"
@@ -83,6 +83,14 @@ def main():
         open_window(url)
         return
 
+    config.ensure_dirs()
+    try:
+        kept = backup.apply_pending()
+        if kept:
+            print("restored backup; previous data kept in", kept, flush=True)
+            (config.DATA_DIR / "last-restore.txt").write_text(kept, "utf-8")
+    except Exception as e:
+        print("restore failed:", e, flush=True)
     db.init()
     security.init()
     device_index.init()

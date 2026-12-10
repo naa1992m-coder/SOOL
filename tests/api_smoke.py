@@ -15,8 +15,8 @@ TOKEN = re.search(r'token: "([^"]+)"', urllib.request.urlopen(BASE + "/").read()
 FAILS = []
 
 
-def call(method, path, body=None, raw=None):
-    data, headers = None, {"X-Token": TOKEN}
+def call(method, path, body=None, raw=None, extra=None):
+    data, headers = None, {"X-Token": TOKEN, **(extra or {})}
     if raw is not None:
         data = raw
     elif body is not None:
@@ -323,6 +323,27 @@ def main():
     dv.rmdir()
     b = call("POST", "/backup")
     check("backup", b.get("name", "").endswith(".zip"), b)
+    # ---- model manager
+    mi = call("GET", "/models")
+    check("models info", "ram_gb" in mi and len(mi.get("recommended", [])) >= 2 and mi.get("current", "").endswith(".gguf"), mi)
+    bad_m = call("POST", "/models/select", {"path": str(Path(b["path"]))})
+    check("model select rejects non-gguf", isinstance(bad_m, dict) and "error" in bad_m, bad_m)
+    bm = call("POST", "/models/benchmark")
+    check("model benchmark", bm.get("tokens_per_sec", 0) > 0, bm)
+    # ---- encrypted backup + staged restore
+    eb = call("POST", "/backup", {"password": "secret-123"})
+    check("encrypted backup", eb.get("name", "").endswith(".aik3backup"), eb)
+    blob = Path(eb["path"]).read_bytes()
+    check("encrypted backup is not a zip", not blob.startswith(b"PK"), blob[:8])
+    wrong = call("POST", "/restore", raw=blob, extra={"X-Backup-Password": "nope"})
+    check("restore wrong password rejected", "error" in wrong, wrong)
+    ok = call("POST", "/restore", raw=blob, extra={"X-Backup-Password": "secret-123"})
+    check("restore staged", ok.get("pending") is True and call("GET", "/status").get("restore_pending") is True, ok)
+    call("DELETE", "/restore")
+    check("restore cancelled", call("GET", "/status").get("restore_pending") is False)
+    junk = call("POST", "/restore", raw=b"not a backup")
+    check("restore rejects junk", "error" in junk, junk)
+    Path(eb["path"]).unlink()
     st = call("GET", "/status")["stats"]
     check("stats", st["items"] >= 10 and st["examples"] >= 2, st)
     print(f"\n{len(FAILS)} failures in {time.time() - t0:.0f}s", FAILS)
