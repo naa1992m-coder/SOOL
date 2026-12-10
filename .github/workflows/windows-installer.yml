@@ -117,6 +117,7 @@ jobs:
           $dir = 'C:\Program Files\AIK3'
           $env:AIK3_DATA = "$env:RUNNER_TEMP\aik3data"
           $env:AIK3_OUTPUT = "$env:RUNNER_TEMP\aik3out"
+          $env:AIK3_ALLOW_NETWORK = '1'   # the runner is online; the network guard is exercised in the portable step
           $app = Start-Process "$dir\Python\python.exe" -ArgumentList '-B','-E','-s',"`"$dir\app\app.py`"",'--no-window','--port','8765' -PassThru
           Start-Sleep 5
           & "$dir\Python\python.exe" -B -E -s -X utf8 tests\api_smoke.py http://127.0.0.1:8765
@@ -137,14 +138,20 @@ jobs:
             if (-not (Test-Path (Join-Path 'C:\AIK3P' $f))) { throw "portable copy is missing $f" }
           }
           if (Test-Path 'C:\AIK3P\uninstall.exe') { throw "portable copy must not register an uninstaller" }
-          Remove-Item Env:AIK3_DATA, Env:AIK3_OUTPUT -ErrorAction SilentlyContinue
+          Remove-Item Env:AIK3_DATA, Env:AIK3_OUTPUT, Env:AIK3_ALLOW_NETWORK -ErrorAction SilentlyContinue
           $app = Start-Process 'C:\AIK3P\Python\python.exe' -ArgumentList '-B','-E','-s','C:\AIK3P\app\app.py','--no-window','--port','8766','--no-engine' -PassThru
           Start-Sleep 6
           $html = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8766/).Content
           $token = [regex]::Match($html, 'token: "([^"]+)"').Groups[1].Value
           $st = Invoke-RestMethod -Headers @{ 'X-Token' = $token } http://127.0.0.1:8766/api/status
           "portable: $($st.portable)  data: $($st.data_dir)  output: $($st.output_dir)  voice: $($st.voice)"
+          "network: connected=$($st.network.connected) blocked=$($st.network.blocked) policy=$($st.network.policy)"
+          $code = 0
+          try { Invoke-RestMethod -Headers @{ 'X-Token' = $token } http://127.0.0.1:8766/api/items | Out-Null } catch { $code = [int]$_.Exception.Response.StatusCode }
+          "items while online: HTTP $code"
           Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+          if (-not $st.network.connected -or -not $st.network.blocked) { throw "network guard did not block the app on a connected machine" }
+          if ($code -ne 451) { throw "API must refuse requests (451) while the machine is online" }
           if (-not $st.portable -or $st.data_dir -ne 'C:\AIK3P\Data' -or $st.output_dir -ne 'C:\AIK3P\Output') { throw "portable copy does not keep its data next to the program" }
           if (-not (Test-Path 'C:\AIK3P\Data\aik3.db')) { throw "portable database not created" }
       - name: Silent uninstall

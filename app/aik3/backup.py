@@ -30,17 +30,34 @@ def _fernet(password: str, salt: bytes):
     return Fernet(base64.urlsafe_b64encode(kdf.derive(password.encode("utf-8"))))
 
 
+MAGIC2 = b"AIK3BK2\n"   # AES-256-GCM, key from PBKDF2-HMAC-SHA256 (600,000 iterations)
+KDF_ITERATIONS = 600_000
+
+
+def _key256(password: str, salt: bytes, iterations: int = KDF_ITERATIONS) -> bytes:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+    return PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=iterations).derive(password.encode("utf-8"))
+
+
 def _encrypt(data: bytes, password: str) -> bytes:
-    salt = os.urandom(16)
-    return MAGIC + salt + _fernet(password, salt).encrypt(data)
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    salt, nonce = os.urandom(16), os.urandom(12)
+    return MAGIC2 + salt + nonce + AESGCM(_key256(password, salt)).encrypt(nonce, data, MAGIC2)
 
 
 def _decrypt(blob: bytes, password: str) -> bytes:
+    from cryptography.exceptions import InvalidTag
     from cryptography.fernet import InvalidToken
-    salt, token = blob[len(MAGIC):len(MAGIC) + 16], blob[len(MAGIC) + 16:]
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     try:
+        if blob.startswith(MAGIC2):
+            o = len(MAGIC2)
+            salt, nonce, ct = blob[o:o + 16], blob[o + 16:o + 28], blob[o + 28:]
+            return AESGCM(_key256(password, salt)).decrypt(nonce, ct, MAGIC2)
+        salt, token = blob[len(MAGIC):len(MAGIC) + 16], blob[len(MAGIC) + 16:]   # older backups (v0.13)
         return _fernet(password, salt).decrypt(token)
-    except InvalidToken:
+    except (InvalidTag, InvalidToken):
         raise PermissionError("كلمة مرور النسخة الاحتياطية غير صحيحة.")
 
 
@@ -81,7 +98,7 @@ def create(password: str = "", include_models: bool = False) -> Path:
 # ------------------------------------------------------------------ restore (staged)
 def stage(blob: bytes, password: str = "") -> dict:
     """Checks a backup and keeps it for the next start. Returns its manifest."""
-    if blob.startswith(MAGIC):
+    if blob.startswith(MAGIC) or blob.startswith(MAGIC2):
         if not password:
             raise PermissionError("هذه نسخة محمية بكلمة مرور. أدخل كلمة المرور.")
         blob = _decrypt(blob, password)

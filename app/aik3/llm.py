@@ -53,6 +53,10 @@ def status() -> dict:
 
 
 def start(wait: bool = False) -> dict:
+    from . import netguard
+    if netguard.STATE["blocked"]:
+        _state.update(status="stopped", error="أُوقف النموذج لأن الجهاز متصل بالشبكة.")
+        return status()
     with _lock:
         if _state["status"] in ("starting", "ready") and _state["proc"] and _state["proc"].poll() is None:
             return status()

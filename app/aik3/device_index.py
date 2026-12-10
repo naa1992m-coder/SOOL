@@ -224,6 +224,9 @@ def scheduler_loop(stop_event: threading.Event) -> None:
     while not stop_event.wait(30):
         try:
             security.auto_lock_tick()
+            from . import netguard
+            if netguard.STATE["blocked"]:
+                continue
             cfg = settings()
             if not cfg["auto"] or not cfg["folders"] or STATE["running"]:
                 continue

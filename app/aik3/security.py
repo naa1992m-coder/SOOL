@@ -195,3 +195,68 @@ def detect_classification(text: str) -> str:
     if re.search(r"(^|\s)محدود(\s|/|$)", head):
         return "محدود"
     return ""
+
+
+# ------------------------------------------------------------------ data-at-rest encryption (Windows EFS)
+FILE_ATTRIBUTE_ENCRYPTED = 0x4000
+
+
+def _enc_dirs():
+    from . import config
+    return [config.DATA_DIR, config.OUTPUT_DIR]
+
+
+def _is_encrypted(p) -> bool:
+    try:
+        return bool(getattr(os.stat(p), "st_file_attributes", 0) & FILE_ATTRIBUTE_ENCRYPTED)
+    except OSError:
+        return False
+
+
+def encryption_status() -> dict:
+    from . import config
+    import json
+    res = {}
+    try:
+        res = json.loads((config.DATA_DIR / "encrypt-result.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        pass
+    pending = (config.DATA_DIR / "encrypt-pending.txt")
+    return {"supported": config.IS_WINDOWS, "encrypted": all(_is_encrypted(d) for d in _enc_dirs() if d.exists()),
+            "pending": pending.read_text("utf-8").strip() if pending.exists() else "", "last": res,
+            "folders": [str(d) for d in _enc_dirs()]}
+
+
+def request_encryption(enable: bool) -> dict:
+    """Encryption is applied at the next start, before the database is opened (open files cannot be encrypted)."""
+    from . import config
+    if not config.IS_WINDOWS:
+        raise RuntimeError("التشفير عبر نظام الملفات متاح على ويندوز فقط.")
+    (config.DATA_DIR / "encrypt-pending.txt").write_text("on" if enable else "off", "utf-8")
+    audit("طلب تشفير بيانات التطبيق" if enable else "طلب إلغاء تشفير بيانات التطبيق")
+    return {**encryption_status(), "message": "سيُطبَّق عند إعادة تشغيل التطبيق. أغلق التطبيق ثم افتحه."}
+
+
+def apply_pending_encryption() -> None:
+    from . import config
+    import json
+    import subprocess
+    flag = config.DATA_DIR / "encrypt-pending.txt"
+    if not flag.exists() or not config.IS_WINDOWS:
+        return
+    mode = flag.read_text("utf-8").strip()
+    flag.unlink()
+    out = {"mode": mode, "ts": time.time(), "ok": True, "errors": []}
+    for d in _enc_dirs():
+        d.mkdir(parents=True, exist_ok=True)
+        try:
+            r = subprocess.run(["cipher", "/e" if mode == "on" else "/d", "/s:" + str(d), "/a", "/i", "/q"],
+                               capture_output=True, timeout=1800, creationflags=0x08000000)
+            if r.returncode != 0 or (mode == "on" and not _is_encrypted(d)):
+                out["ok"] = False
+                out["errors"].append("%s: %s" % (d, (r.stdout or b"").decode("mbcs", "replace")[-300:].strip()
+                                                 or "نظام الملفات لا يدعم التشفير (مثل الفلاشات بنظام FAT) أو نسخة ويندوز Home"))
+        except Exception as e:
+            out["ok"] = False
+            out["errors"].append("%s: %s" % (d, e))
+    (config.DATA_DIR / "encrypt-result.json").write_text(json.dumps(out, ensure_ascii=False), "utf-8")

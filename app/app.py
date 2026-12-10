@@ -19,7 +19,7 @@ if sys.stdout is None or sys.stderr is None or not sys.stdout.isatty():
     _log = open(config.LOG_DIR / "app.log", "a", encoding="utf-8", buffering=1)
     sys.stdout = sys.stderr = _log
 
-from aik3 import backup, db, device_index, llm, organize, security, server  # noqa: E402
+from aik3 import backup, db, device_index, llm, netguard, organize, security, server  # noqa: E402
 import threading  # noqa: E402
 
 INSTANCE = config.DATA_DIR / "instance.json"
@@ -91,17 +91,23 @@ def main():
             (config.DATA_DIR / "last-restore.txt").write_text(kept, "utf-8")
     except Exception as e:
         print("restore failed:", e, flush=True)
+    security.apply_pending_encryption()
     db.init()
     security.init()
     device_index.init()
     organize.init()
+    if args.no_engine:
+        os.environ["AIK3_NO_ENGINE"] = "1"
+    net = netguard.check()   # the app refuses to work while the computer is connected to a network
+    print("network:", "connected" if net["connected"] else "offline", "— blocked" if net["blocked"] else "", flush=True)
+    threading.Thread(target=netguard.loop, args=(server.SHUTDOWN,), daemon=True).start()
     threading.Thread(target=device_index.scheduler_loop, args=(server.SHUTDOWN,), daemon=True).start()
     httpd = server.serve(args.port)
     port = httpd.server_address[1]
     url = "http://127.0.0.1:%d/" % port
     INSTANCE.write_text(json.dumps({"port": port, "pid": os.getpid()}), "utf-8")
     print(time.strftime("%Y-%m-%d %H:%M:%S"), "AIK3 listening on", url, flush=True)
-    if not args.no_engine:
+    if not args.no_engine and not netguard.STATE["blocked"]:
         llm.start()
 
     window = None if args.no_window else open_window(url)

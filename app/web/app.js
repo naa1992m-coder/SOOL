@@ -22,6 +22,7 @@ async function api(method, path, body, raw, extra) {
   else if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers["Content-Type"] = "application/json"; }
   const r = await fetch("/api" + path, opt);
   if (r.status === 423) { showLock(); throw new Error("التطبيق مقفل"); }
+  if (r.status === 451) { refreshStatus(); throw new Error("التطبيق متوقف لأن الجهاز متصل بالشبكة"); }
   let data;
   try { data = await r.json(); } catch { data = {}; }
   if (!r.ok || data.error) throw new Error(data.error || ("خطأ " + r.status));
@@ -189,6 +190,7 @@ window.addEventListener("hashchange", route);
 async function refreshStatus() {
   try {
     const s = await GET("/status"); state.status = s;
+    showNetBlock(s.network);
     if (s.locked) showLock();
     const e = s.engine, pill = $("#engine-pill");
     pill.className = "engine " + e.status;
@@ -202,6 +204,29 @@ setInterval(refreshStatus, 3000);
 setInterval(() => POST("/ping").catch(() => {}), 5000);
 
 /* ------------------------------------------------------------ lock screen & activity */
+/* ------------------------------------------------------------ network isolation */
+let wasBlocked = false;
+function showNetBlock(n) {
+  const nb = $("#netblock");
+  if (n && n.blocked) {
+    $("#net-detail").textContent = n.detail ? "تفاصيل الاتصال المكتشف: " + n.detail : "";
+    nb.classList.remove("hidden"); wasBlocked = true;
+  } else if (!nb.classList.contains("hidden")) {
+    nb.classList.add("hidden");
+    if (wasBlocked) { wasBlocked = false; toast("فُصلت الشبكة — عاد التطبيق للعمل", "ok"); route(); }
+  }
+}
+$("#net-retry").onclick = async () => { try { showNetBlock(await POST("/network/check")); } catch {} };
+function showNotice() {
+  const n = (state.status || {}).network || {};
+  $("#notice-state").innerHTML = n.connected
+    ? (n.blocked ? `<span style="color:var(--danger)"><b>الجهاز متصل بالشبكة الآن</b> — التطبيق متوقف حتى تفصلها.</span>`
+                 : `<span style="color:var(--danger)"><b>تنبيه:</b> الجهاز متصل بالشبكة وسياسة الحظر معطّلة من صفحة الأمان.</span>`)
+    : `<span style="color:var(--ok, #15803d)">✔ الجهاز غير متصل بأي شبكة — الوضع آمن.</span>`;
+  $("#notice").classList.remove("hidden");
+}
+$("#notice-ok").onclick = () => $("#notice").classList.add("hidden");
+
 function showLock() {
   const ls = $("#lockscreen"); if (!ls.classList.contains("hidden")) return;
   ls.classList.remove("hidden"); $("#lock-pin").value = ""; $("#lock-err").textContent = ""; setTimeout(() => $("#lock-pin").focus(), 50);
@@ -866,6 +891,14 @@ VIEWS.security = async view => {
       <label class="row small mt"><input type="checkbox" id="sc-cls" ${s.allow_classified_ai ? "checked" : ""}> السماح للذكاء الاصطناعي بقراءة الوثائق المصنفة «سري» و«سري للغاية»</label>
       <p class="small muted">الوثائق المصنفة سرية تبقى في المكتبة وتظهر في البحث، لكنها لا تُستخدم كمراجع للإجابات ما لم تسمح بذلك. التصنيف يُقرأ تلقائيًا من رأس المستند، ويمكن تغييره من المكتبة.</p>
       <p class="small">كل الإجابات والخطابات تمر على <b>المدقق الآلي</b>: أي رقم أو تاريخ غير موجود في المصادر أو في بياناتك يظهر لك بتنبيه أصفر، وأي بيان أدخلته ولم يظهر في الخطاب يُنبَّه عليه.</p></div></div>
+    <div class="grid g2 mt">
+    <div class="card"><h3>${icon("shield")} العزل عن الشبكة</h3>
+      <div id="net-st" class="small"></div>
+      <label class="f mt">السياسة<select class="in" id="net-pol"><option value="block">إيقاف التطبيق نهائيًا عند اتصال الجهاز بأي شبكة (موصى به)</option><option value="allow">السماح بالعمل مع الاتصال (غير موصى به)</option></select></label>
+      <p class="small muted">تغيير السياسة يتطلب رمز القفل، ويُسجَّل في سجل العمليات. التطبيق لا يتصل بالإنترنت في كل الأحوال، وجدار ويندوز يمنع محركاته من الاتصال.</p></div>
+    <div class="card"><h3>${icon("lock")} تشفير بيانات التطبيق</h3><div id="enc-st" class="small"></div>
+      <p class="small muted">يشفّر مجلد البيانات والملفات المُنشأة بتشفير نظام ملفات ويندوز (EFS) المرتبط بحسابك: لا يستطيع غيرك فتحها حتى لو نُسخ القرص. متاح في ويندوز Pro/Enterprise على أقراص NTFS، ويُطبَّق عند إعادة التشغيل. <b>تنبيه:</b> احتفظ بنسخة احتياطية محمية بكلمة مرور؛ فقدان حساب ويندوز يعني فقدان الوصول للبيانات المشفرة.</p>
+      <div class="row mt"><button class="btn primary" id="enc-on">${icon("lock")} تشفير البيانات</button><button class="btn" id="enc-off">إلغاء التشفير</button></div></div></div>
     <div class="card mt"><h3>${icon("eye")} إخفاء البيانات الحساسة قبل المشاركة</h3>
       <div class="row">${Object.entries(pats).map(([k, l]) => `<label class="row small"><input type="checkbox" data-pk="${k}" ${k !== "military_no" ? "checked" : ""}> ${esc(l)}</label>`).join("")}</div>
       <div class="grid g2 mt"><div><textarea class="in" id="rd-in" rows="7" placeholder="الصق نصًا…"></textarea><div class="row mt"><button class="btn primary" id="rd-go">${icon("eye")} إخفاء في النص</button>
@@ -892,6 +925,25 @@ VIEWS.security = async view => {
   }
   $("#au-q").addEventListener("input", debounce(loadAudit, 300));
   loadAudit();
+  // ---- network isolation policy
+  const askPin = (title, fn) => st.has_pin
+    ? modal(title, `<label class="f">رمز القفل<input class="in" type="password" inputmode="numeric" id="np-pin"></label><div class="row end mt"><button class="btn primary" id="np-ok">تأكيد</button></div>`, b => { $("#np-ok", b).onclick = async () => { try { await fn($("#np-pin", b).value); closeModal(); } catch (er) { toast(er.message, "err"); } }; })
+    : fn("").catch(er => toast(er.message, "err"));
+  const showNet = n => {
+    $("#net-pol").value = n.policy;
+    $("#net-st").innerHTML = (n.connected ? `<span style="color:var(--danger)">● الجهاز متصل بشبكة الآن</span>` : `<span style="color:#15803d">● الجهاز غير متصل بأي شبكة</span>`) + (n.forced ? " — (السماح مفروض بمتغير بيئة للاختبار)" : "");
+  };
+  showNet((await GET("/network/status")));
+  $("#net-pol").onchange = e => { const v = e.target.value; showNet({ ...(st.network || {}), policy: v === "block" ? "allow" : "block" });
+    askPin("تغيير سياسة الشبكة", async pin => { const n = await POST("/network/policy", { policy: v, pin }); showNet(n); toast("حُفظت سياسة الشبكة", "ok"); }); };
+  // ---- EFS encryption
+  const showEnc = e => { $("#enc-st").innerHTML = !e.supported ? "متاح على ويندوز فقط." : (e.encrypted ? `<b style="color:#15803d">✔ بيانات التطبيق مشفّرة</b>` : `<b>غير مشفّرة</b>`)
+    + (e.pending ? `<br><span class="chip">بانتظار إعادة التشغيل: ${e.pending === "on" ? "تشفير" : "إلغاء التشفير"}</span>` : "")
+    + (e.last && e.last.errors && e.last.errors.length ? `<br><span style="color:var(--danger)">${esc(e.last.errors.join(" | "))}</span>` : ""); };
+  showEnc(await GET("/security/encryption"));
+  const setEnc = on => askPin(on ? "تشفير البيانات" : "إلغاء التشفير", async pin => { const r = await POST("/security/encryption", { enable: on, pin }); showEnc(r); toast(r.message, "ok"); });
+  $("#enc-on").onclick = () => setEnc(true);
+  $("#enc-off").onclick = () => { if (confirm("إلغاء تشفير بيانات التطبيق؟")) setEnc(false); };
 };
 
 /* ------------------------------------------------------------ forms (النماذج) */
@@ -1680,5 +1732,6 @@ VIEWS.settings = async view => {
   try { const s = await GET("/settings"); state.settings = s; applyTheme(s.theme); } catch {}
   await refreshStatus();
   applyBranding();
+  showNotice();   // shown every time the app opens
   route();
 })();

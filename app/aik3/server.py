@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import (assistant, backup, briefing, config, db, device_index, forms, imaging, ingest, llm, models, office,
-               organize, recognize, security, verify, voice, winsys)
+               netguard, organize, recognize, security, verify, voice, winsys)
 
 TOKEN = secrets.token_urlsafe(24)
 LAST_PING = [time.time()]
@@ -138,6 +138,8 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get("X-Token") != TOKEN:
                     raise ApiError("غير مصرح.", 403)
                 sub = path[4:]
+                if netguard.STATE["blocked"] and sub not in ("/status", "/ping", "/quit", "/network/status", "/network/check"):
+                    raise ApiError("التطبيق متوقف لأن الجهاز متصل بالشبكة. افصل الشبكة ليعود للعمل تلقائيًا.", 451)
                 if security.STATE["locked"] and sub not in ("/status", "/unlock", "/ping", "/quit"):
                     raise ApiError("التطبيق مقفل. أدخل الرمز للمتابعة.", 423)
                 if sub not in ("/status", "/ping") and not sub.startswith("/jobs/") and not sub.startswith("/device/status"):
@@ -200,7 +202,7 @@ def api_status(h):
             "output_dir": str(config.OUTPUT_DIR), "data_dir": str(config.DATA_DIR), "sd": imaging.sd_available(),
             "copyright": config.COPYRIGHT, "org_logo": _org_logo_info(), "org_logo2": _org_logo_info(config.ORG_LOGO2),
             "locked": security.STATE["locked"], "has_pin": security.has_pin(), "restore_pending": backup.pending(),
-            "portable": config.PORTABLE, "voice": voice.status()["available"]}
+            "portable": config.PORTABLE, "voice": voice.status()["available"], "network": netguard.status()}
 
 
 def _org_logo_info(p=None):
@@ -1370,6 +1372,46 @@ def api_sd(h):
     out = imaging.sd_generate(d.get("prompt", ""), d.get("negative", ""), int(d.get("steps", 20)))
     remember_output(out, d.get("prompt", "صورة")[:60], d.get("prompt", ""), kind="image")
     return file_info(out)
+
+
+# ====================================================================== network isolation
+@route("GET", "/network/status")
+def api_network_status(h):
+    return netguard.status()
+
+
+@route("POST", "/network/check")
+def api_network_check(h):
+    return netguard.check()
+
+
+@route("POST", "/network/policy")
+def api_network_policy(h):
+    d = h.body_json()
+    pol = d.get("policy")
+    if pol not in ("block", "allow"):
+        raise ApiError("قيمة غير صالحة.")
+    if security.has_pin() and not security.check_pin(str(d.get("pin", ""))):
+        raise ApiError("رمز القفل غير صحيح.", 403)
+    if pol == "allow" and not security.has_pin():
+        raise ApiError("لتعطيل الحظر عند الاتصال بالشبكة يجب أولًا تعيين رمز قفل من صفحة الأمان والسرية.", 403)
+    db.set_setting("network_policy", pol)
+    security.audit("تغيير سياسة الشبكة", "حظر عند الاتصال" if pol == "block" else "السماح مع الاتصال")
+    return netguard.check()
+
+
+# ====================================================================== data encryption (Windows EFS)
+@route("GET", "/security/encryption")
+def api_encryption_status(h):
+    return security.encryption_status()
+
+
+@route("POST", "/security/encryption")
+def api_encryption_set(h):
+    d = h.body_json()
+    if security.has_pin() and not security.check_pin(str(d.get("pin", ""))):
+        raise ApiError("رمز القفل غير صحيح.", 403)
+    return security.request_encryption(bool(d.get("enable", True)))
 
 
 # ====================================================================== voice
