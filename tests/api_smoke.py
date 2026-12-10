@@ -323,6 +323,52 @@ def main():
     dv.rmdir()
     b = call("POST", "/backup")
     check("backup", b.get("name", "").endswith(".zip"), b)
+    # ---- voice (offline speech recognition)
+    vs = call("GET", "/voice/status")
+    check("voice available", vs.get("available") is True, vs)
+    wav = (Path(__file__).resolve().parent / "data" / "salam.wav").read_bytes()
+    tr = call("POST", "/voice/transcribe?save=1&title=" + urllib.request.quote("اختبار صوتي"), raw=wav)
+    check("voice transcribe arabic", "الله" in tr.get("text", "") and tr.get("item_id"), tr)
+    check("voice rejects junk", "error" in call("POST", "/voice/transcribe", raw=b"x" * 5000))
+    # ---- file recognition
+    import docx as _docx
+    rdoc = _docx.Document()
+    for line in ["سري", "برقية", "الموضوع: طلب صرف مستحقات المتدربين", "نفيدكم بأن عدد (12) متدربًا أكملوا الدورة رقم 77/ت بتاريخ 1446/05/03هـ",
+                 "للاطلاع وإكمال اللازم"]:
+        rdoc.add_paragraph(line)
+    import io as _io
+    rb = _io.BytesIO()
+    rdoc.save(rb)
+    rc = call("POST", "/recognize/upload?ai=1&name=" + urllib.request.quote("مستند.docx"), raw=rb.getvalue())
+    check("recognize type", rc.get("doc_type") == "برقية" and rc.get("classification") == "سري", rc)
+    check("recognize details", rc.get("hijri_year") == "1446" and "مستحقات" in rc.get("subject", "") and "برقية" in rc.get("suggested_name", ""), rc)
+    # ---- rephrasing keeps numbers and names
+    rp = call("POST", "/rephrase", {"text": "نبغى نطلب اجازة للجندي سعد لمدة 5 ايام من تاريخ 1446/06/10", "mode": "military"})
+    done = [e for e in rp.get("events", []) if e[0] == "done"]
+    check("rephrase", done and len(done[0][1]["text"]) > 20 and "5" in done[0][1]["text"].translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")), rp)
+    check("rephrase verify", done and "missing" in done[0][1]["verify"], done)
+    modes = call("GET", "/rephrase/modes")
+    check("rephrase modes", len(modes) >= 6, modes)
+    # ---- organize a folder (preview, apply, undo)
+    import uuid as _uuid2
+    base = Path(__file__).resolve().parent if sys.platform == "win32" else Path(tempfile.gettempdir())
+    og = base / ("_organize_test_" + _uuid2.uuid4().hex[:6])
+    og.mkdir()
+    d1 = _docx.Document(); d1.add_paragraph("محضر اجتماع"); d1.add_paragraph("بتاريخ 1445/02/01هـ"); d1.save(og / "a.docx")
+    (og / "b.txt").write_text("برقية عاجلة بتاريخ 1446/01/05هـ", encoding="utf-8")
+    (og / "c.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 100)
+    pl = call("POST", "/organize/plan", {"folder": str(og), "by": "type_year"})
+    dsts = {Path(m["rel_src"]).name: m["rel_dst"].replace("\\", "/") for m in pl.get("moves", [])}
+    check("organize plan", dsts.get("a.docx", "").startswith("محضر/1445") and dsts.get("b.txt", "").startswith("برقية/1446") and dsts.get("c.png", "").startswith("صور/"), pl)
+    ap = call("POST", "/organize/apply", {"plan_id": pl["plan_id"]})
+    check("organize apply", ap.get("moved") == 3 and (og / "محضر" / "1445هـ" / "a.docx").is_file() and not (og / "a.docx").exists(), ap)
+    un = call("POST", "/organize/undo", {"batch": ap["batch"]})
+    check("organize undo", un.get("restored") == 3 and (og / "a.docx").is_file() and not (og / "محضر").exists(), un)
+    bad = call("POST", "/organize/plan", {"folder": "C:\\Windows" if sys.platform == "win32" else "/"})
+    check("organize refuses system folders", "error" in bad, bad)
+    for f in og.iterdir():
+        f.unlink()
+    og.rmdir()
     # ---- model manager
     mi = call("GET", "/models")
     check("models info", "ram_gb" in mi and len(mi.get("recommended", [])) >= 2 and mi.get("current", "").endswith(".gguf"), mi)

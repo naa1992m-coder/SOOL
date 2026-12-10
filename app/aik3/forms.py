@@ -153,7 +153,7 @@ def detect_fields_in_text(text: str) -> list[dict]:
             if m and len(m.group(1)) < 120:
                 add(lab, m.group(1), "label")
                 break
-    for m in re.finditer(r"(رقم|برقم)\s*[(\[]?\s*(" + D + r"[0-9٠-٩/\-]{1,20})\s*[)\]]?", text):
+    for m in re.finditer(r"(رقم|برقم)\s*[(\[]?\s*(" + D + r"[0-9٠-٩/\-]{0,20}(?:(?<=[/\-])[ء-ي]{1,3}(?![ء-ي]))?)\s*[)\]]?", text):
         add("رقم المرجع", m.group(2), "number")
     for m in re.finditer(r"(" + D + r"{1,4}\s*/\s*" + D + r"{1,2}\s*/\s*" + D + r"{1,4})\s*(هـ|ه)?", text):
         add(_ctx_date_label(text[:m.start()]), m.group(1), "date")

@@ -124,7 +124,7 @@ function Get-AIK3FirewallRules {
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $id = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($Directory).ToLowerInvariant()))).Replace('-','').Substring(0,12) }
     finally { $sha.Dispose() }
-    foreach ($program in @(@('Python','Python/python.exe'),@('PythonW','Python/pythonw.exe'),@('Model','runtime/llama/llama-server.exe'),@('ModelAvx','runtime/llama/llama-server-avx.exe'))) {
+    foreach ($program in @(@('Python','Python/python.exe'),@('PythonW','Python/pythonw.exe'),@('Model','runtime/llama/llama-server.exe'),@('ModelAvx','runtime/llama/llama-server-avx.exe'),@('Voice','runtime/whisper/whisper-cli.exe'),@('VoiceAvx','runtime/whisper/whisper-cli-avx.exe'))) {
         foreach ($direction in @('Inbound','Outbound')) {
             [pscustomobject]@{Name=('AIK3-'+$id+'-'+$program[0]+'-'+$direction);Program=(Join-Path $Directory $program[1]);Direction=$direction}
         }

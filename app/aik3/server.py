@@ -10,7 +10,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import assistant, backup, briefing, config, db, device_index, forms, imaging, ingest, llm, models, office, security, verify, winsys
+from . import (assistant, backup, briefing, config, db, device_index, forms, imaging, ingest, llm, models, office,
+               organize, recognize, security, verify, voice, winsys)
 
 TOKEN = secrets.token_urlsafe(24)
 LAST_PING = [time.time()]
@@ -198,7 +199,8 @@ def api_status(h):
     return {"engine": llm.status(), "stats": db.stats(), "version": config.VERSION, "windows": config.IS_WINDOWS,
             "output_dir": str(config.OUTPUT_DIR), "data_dir": str(config.DATA_DIR), "sd": imaging.sd_available(),
             "copyright": config.COPYRIGHT, "org_logo": _org_logo_info(), "org_logo2": _org_logo_info(config.ORG_LOGO2),
-            "locked": security.STATE["locked"], "has_pin": security.has_pin(), "restore_pending": backup.pending()}
+            "locked": security.STATE["locked"], "has_pin": security.has_pin(), "restore_pending": backup.pending(),
+            "portable": config.PORTABLE, "voice": voice.status()["available"]}
 
 
 def _org_logo_info(p=None):
@@ -1368,6 +1370,173 @@ def api_sd(h):
     out = imaging.sd_generate(d.get("prompt", ""), d.get("negative", ""), int(d.get("steps", 20)))
     remember_output(out, d.get("prompt", "صورة")[:60], d.get("prompt", ""), kind="image")
     return file_info(out)
+
+
+# ====================================================================== voice
+@route("GET", "/voice/status")
+def api_voice_status(h):
+    return voice.status()
+
+
+@route("POST", "/voice/transcribe")
+def api_voice_transcribe(h):
+    data = h.body_bytes()
+    try:
+        res = voice.transcribe(data, h.query.get("lang", "ar"))
+    except RuntimeError as e:
+        raise ApiError(str(e), 503)
+    if h.query.get("save") and res["text"]:
+        title = h.query.get("title") or ("تفريغ صوتي " + time.strftime("%Y-%m-%d %H:%M"))
+        res["item_id"] = ingest.add_note(title, res["text"], kind="audio", source="تفريغ صوتي")
+        security.audit("تفريغ تسجيل صوتي", title)
+    return res
+
+
+# ====================================================================== file recognition
+def _recognize_tmp(name: str, data: bytes, use_ai: bool) -> dict:
+    tmpdir = config.DATA_DIR / "incoming"
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    tmp = tmpdir / ("rec-" + secrets.token_hex(4) + Path(name).suffix.lower())
+    tmp.write_bytes(data)
+    try:
+        info = recognize.recognize(tmp, use_ai)
+    finally:
+        tmp.unlink(missing_ok=True)
+    info.update(path="", name=Path(name).name)
+    info["suggested_folder"] = info["doc_type"] or recognize.KINDS.get(Path(name).suffix.lower(), "ملفات")
+    return info
+
+
+@route("POST", "/recognize/upload")
+def api_recognize_upload(h):
+    name = h.query.get("name") or "file"
+    data = h.body_bytes()
+    if not data:
+        raise ApiError("الملف فارغ.")
+    return _recognize_tmp(name, data, h.query.get("ai", "1") != "0")
+
+
+@route("POST", "/recognize/path")
+def api_recognize_path(h):
+    d = h.body_json()
+    if d.get("pick"):
+        picked = winsys.pick_files(multi=False)
+        if not picked:
+            return {"cancelled": True}
+        d["path"] = picked[0]
+    p = Path(d.get("path") or "")
+    if not p.is_file():
+        raise ApiError("الملف غير موجود.")
+    return recognize.recognize(p, d.get("ai", True))
+
+
+@route("POST", r"/recognize/item/(\d+)")
+def api_recognize_item(h, iid):
+    it = db.get_item(int(iid))
+    if not it:
+        raise ApiError("غير موجود.", 404)
+    p = Path(it.get("file_path") or it.get("original_path") or "")
+    if p.is_file():
+        info = recognize.recognize(p, h.body_json().get("ai", True), text=it["content"])
+    else:
+        tmp = config.DATA_DIR / "incoming" / ("rec-" + secrets.token_hex(4) + ".txt")
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(it["content"], "utf-8")
+        try:
+            info = recognize.recognize(tmp, h.body_json().get("ai", True), text=it["content"])
+        finally:
+            tmp.unlink(missing_ok=True)
+        info.update(name=it["title"], kind="عنصر في المكتبة", path="")
+    return info
+
+
+@route("POST", "/recognize/rename")
+def api_recognize_rename(h):
+    """Rename a file on disk to the suggested (or edited) name, in the same folder."""
+    d = h.body_json()
+    p = Path(d.get("path") or "")
+    if not p.is_file():
+        raise ApiError("الملف غير موجود.")
+    organize.check_folder(str(p.parent))
+    new = recognize.safe_name(d.get("name") or "", 120)
+    if not new:
+        raise ApiError("اكتب الاسم الجديد.")
+    dst = organize._unique(p.with_name(new + p.suffix))
+    p.rename(dst)
+    organize._repoint(str(p), str(dst))
+    db.conn().commit()
+    security.audit("إعادة تسمية ملف", "%s ← %s" % (dst.name, p.name))
+    return {"path": str(dst), "name": dst.name}
+
+
+# ====================================================================== rephrasing
+@route("GET", "/rephrase/modes")
+def api_rephrase_modes(h):
+    return [{"id": k, "title": v[0]} for k, v in assistant.REPHRASE_MODES.items()]
+
+
+@route("POST", "/rephrase")
+def api_rephrase(h):
+    d = h.body_json()
+    text = (d.get("text") or "").strip()
+    if not text:
+        raise ApiError("اكتب النص المراد صياغته.")
+    if len(text) > 12000:
+        raise ApiError("النص طويل جدًا؛ قسّمه إلى أجزاء.")
+    mode = d.get("mode", "formal")
+    msgs = assistant.rephrase_messages(text, mode, d.get("extra", ""))
+    h.sse_start()
+    try:
+        full = []
+        for piece in llm.stream(msgs, max_tokens=min(3000, 400 + len(text)), temperature=0.2 if mode != "options" else 0.6):
+            full.append(piece)
+            h.sse("token", {"t": piece})
+        out = re.sub(r"\*\*|__", "", "".join(full)).strip()
+        keep = assistant.protected_values(text) if mode not in ("concise", "options") else {}
+        missing = verify.missing_values(out, keep)
+        if missing:   # one corrective pass: the numbers and dates must survive verbatim
+            h.sse("status", {"t": "تصحيح: إعادة الأرقام والتواريخ كما وردت…"})
+            fix = msgs + [{"role": "assistant", "content": out},
+                          {"role": "user", "content": "النص الناتج أسقط أو غيّر هذه القيم: %s. أعد الصياغة نفسها مع كتابة كل قيمة "
+                                                      "منها بالأرقام حرفيًا كما في النص الأصلي، دون أي إضافة." % "، ".join(keep.values())}]
+            out2 = re.sub(r"\*\*|__", "", llm.complete(fix, max_tokens=min(3000, 400 + len(text)), temperature=0.1)).strip()
+            if out2 and len(verify.missing_values(out2, keep)) < len(missing):
+                out = out2
+        out = assistant.restore_digits(out, keep)
+        check = verify.check(out, text, assistant.org_block())
+        check["missing"] = verify.missing_values(out, keep)
+        h.sse("done", {"text": out, "verify": check})
+    except Exception as e:
+        h.sse("error", {"error": str(e)})
+
+
+# ====================================================================== organize files
+@route("POST", "/organize/pick")
+def api_organize_pick(h):
+    picked = winsys.pick_files(folder=True)
+    return {"path": picked[0] if picked else ""}
+
+
+@route("POST", "/organize/plan")
+def api_organize_plan(h):
+    d = h.body_json()
+    return organize.plan(d.get("folder", ""), d.get("by", "type"), bool(d.get("rename")), bool(d.get("recursive")))
+
+
+@route("POST", "/organize/apply")
+def api_organize_apply(h):
+    d = h.body_json()
+    return organize.apply(d.get("plan_id", ""), d.get("only"))
+
+
+@route("POST", "/organize/undo")
+def api_organize_undo(h):
+    return organize.undo(h.body_json().get("batch", ""))
+
+
+@route("GET", "/organize/history")
+def api_organize_history(h):
+    return organize.history()
 
 
 # ====================================================================== backup / restore

@@ -7,6 +7,8 @@
 #   ENGINE     folder with the Windows llama-server.exe build (+ DLLs)
 #   MINGW_DLLS optional extra DLLs to ship next to the engine
 #   MODEL      the .gguf model to bundle
+#   WHISPER    folder with whisper-cli.exe / whisper-cli-avx.exe (offline speech recognition)
+#   WHISPER_MODEL  the whisper ggml model to bundle
 #   OUT        output folder
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -16,6 +18,8 @@ WHEELS="${WHEELS:-/home/user/aik3-build/wheels}"
 ENGINE="${ENGINE:-/home/user/aik3-build/engine-static/bin}"
 MINGW_DLLS="${MINGW_DLLS:-}"   # engines are linked statically; extra runtime DLLs only if a build needs them
 MODEL="${MODEL:-/home/user/aik3-build/model/Qwen3.5-2B-Q4_K_M.gguf}"
+WHISPER="${WHISPER:-/home/user/aik3-build/whisper-bin/bin}"
+WHISPER_MODEL="${WHISPER_MODEL:-/home/user/aik3-build/whisper-model/ggml-small-q5_1.bin}"
 OUT="${OUT:-/home/user/aik3-build/out}"
 VERSION="$(python3 -c "import sys; sys.path.insert(0,'$ROOT/app'); from aik3.config import VERSION; print(VERSION)")"
 STAGE="$OUT/stage"
@@ -27,7 +31,7 @@ if [ -e "$STAGE" ]; then
   # only ever remove our own staging folder
   case "$STAGE" in */aik3-build/out/stage) rm -r -- "$STAGE" ;; *) echo "refusing to remove $STAGE"; exit 1 ;; esac
 fi
-mkdir -p "$STAGE/Python" "$STAGE/runtime/llama" "$STAGE/models" "$STAGE/setup"
+mkdir -p "$STAGE/Python" "$STAGE/runtime/llama" "$STAGE/runtime/whisper" "$STAGE/models" "$STAGE/setup"
 
 echo "== Python runtime"
 TMPX="$OUT/nupkg-x"; [ -e "$TMPX" ] && rm -r -- "$TMPX"
@@ -55,6 +59,15 @@ cp "$ENGINE"/llama-server*.exe "$STAGE/runtime/llama/"
 for d in "$ENGINE"/*.dll $MINGW_DLLS; do [ -e "$d" ] && cp "$d" "$STAGE/runtime/llama/"; done
 [ -e "$STAGE/runtime/llama/llama-server.exe" ] && [ -e "$STAGE/runtime/llama/llama-server-avx.exe" ] || { echo "engine executables missing"; exit 1; }
 
+echo "== Speech recognition"
+cp "$WHISPER"/whisper-cli.exe "$WHISPER"/whisper-cli-avx.exe "$STAGE/runtime/whisper/"
+
+echo "== Launcher (AIK3.exe)"
+printf '1 ICON "%s"\n' "$ROOT/app/web/aik3.ico" > "$OUT/launcher.rc"
+x86_64-w64-mingw32-windres "$OUT/launcher.rc" -O coff -o "$OUT/launcher.res"
+x86_64-w64-mingw32-gcc -O2 -municode -mwindows -static "$HERE/launcher/launcher.c" "$OUT/launcher.res" -o "$STAGE/AIK3.exe"
+rm -f "$OUT/launcher.rc" "$OUT/launcher.res"
+
 echo "== App"
 cp -r "$ROOT/app" "$STAGE/app"
 find "$STAGE/app" -name '__pycache__' -type d -prune -exec rm -r -- {} +
@@ -65,6 +78,8 @@ cp "$HERE/THIRD_PARTY.txt" "$STAGE/THIRD_PARTY.txt"
 echo "== Model"
 MODEL_FILE="$(basename "$MODEL")"
 ln "$MODEL" "$STAGE/models/$MODEL_FILE" 2>/dev/null || cp "$MODEL" "$STAGE/models/$MODEL_FILE"
+WHISPER_FILE="$(basename "$WHISPER_MODEL")"
+ln "$WHISPER_MODEL" "$STAGE/models/$WHISPER_FILE" 2>/dev/null || cp "$WHISPER_MODEL" "$STAGE/models/$WHISPER_FILE"
 
 echo "== Setup scripts (UTF-8 with BOM for Windows PowerShell 5.1)"
 for s in Install-Core.ps1 Configure-Installation.ps1; do
@@ -107,7 +122,7 @@ echo "== makensis"
 OUTFILE="$OUT/AIK3-Setup-$VERSION.exe"
 makensis -V2 -INPUTCHARSET UTF8 \
   -DSTAGE="$STAGE" -DOUTFILE="$OUTFILE" -DVERSION="$VERSION" \
-  -DMANIFEST_SHA="$MANIFEST_SHA" -DMODEL_FILE="$MODEL_FILE" \
+  -DMANIFEST_SHA="$MANIFEST_SHA" -DMODEL_FILE="$MODEL_FILE" -DWHISPER_FILE="$WHISPER_FILE" \
   "$HERE/AIK3.nsi"
 ls -la "$OUTFILE"
 sha256sum "$OUTFILE" | tee "$OUTFILE.sha256"

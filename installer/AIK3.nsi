@@ -4,11 +4,15 @@
 Unicode true
 ManifestDPIAware true
 SetCompressor /FINAL lzma
-RequestExecutionLevel admin
+; The program starts without elevation so the portable copy works on any account; choosing the
+; full installation relaunches the setup elevated (UAC).
+RequestExecutionLevel user
 
 !include MUI2.nsh
 !include LogicLib.nsh
 !include x64.nsh
+!include nsDialogs.nsh
+!include FileFunc.nsh
 
 !define APPNAME "ك3 المساعد الذكي"
 !define APPKEY "AIK3"
@@ -31,12 +35,16 @@ VIAddVersionKey /LANG=1025 "CompanyName" "ناصر مشيخي"
 !define MUI_UNICON "${STAGE}/app/web/aik3.ico"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "مرحبًا بك في مثبّت ك3"
-!define MUI_WELCOMEPAGE_TEXT "سيثبّت هذا المعالج تطبيق «ك3» — مكتبة ومرجع ومساعد ذكي يعمل بالكامل على جهازك دون إنترنت.$\r$\n$\r$\nيتضمن: النموذج الذكي، صياغة الخطابات والمعاملات، إدخال البيانات، Word وPowerPoint وExcel، أدوات الصور، المسح الضوئي والاستيراد من الأقراص.$\r$\n$\r$\nالمساحة المطلوبة: حوالي 2 جيجابايت. الذاكرة المقترحة: 8 جيجابايت أو أكثر.$\r$\n$\r$\n© 2026 ناصر مشيخي — جميع الحقوق محفوظة."
+!define MUI_WELCOMEPAGE_TEXT "سيثبّت هذا المعالج تطبيق «ك3» — مكتبة ومرجع ومساعد ذكي يعمل بالكامل على جهازك دون إنترنت.$\r$\n$\r$\nيتضمن: النموذج الذكي، صياغة الخطابات والمعاملات، إدخال البيانات، Word وPowerPoint وExcel، أدوات الصور، المسح الضوئي والاستيراد من الأقراص.$\r$\n$\r$\nيمكنك تثبيته على الجهاز أو إنشاء نسخة محمولة تعمل من الفلاشة.$\r$\n$\r$\nالمساحة المطلوبة: حوالي 2.5 جيجابايت. الذاكرة المقترحة: 8 جيجابايت أو أكثر.$\r$\n$\r$\n© 2026 ناصر مشيخي — جميع الحقوق محفوظة."
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "تشغيل ك3 الآن"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchApp
 
+Var DirText
 !insertmacro MUI_PAGE_WELCOME
+Page custom ModePage ModePageLeave
+!define MUI_PAGE_CUSTOMFUNCTION_PRE DirPre
+!define MUI_DIRECTORYPAGE_TEXT_TOP "$DirText"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -45,6 +53,21 @@ VIAddVersionKey /LANG=1025 "CompanyName" "ناصر مشيخي"
 !insertmacro MUI_LANGUAGE "Arabic"
 
 Var PS
+Var Mode        ; "install" or "portable"
+Var ModeFixed   ; 1 when chosen on the command line (/INSTALL, /PORTABLE)
+Var RadioInstall
+Var RadioPortable
+
+Function IsAdmin
+  ; pushes 1 when this setup process runs elevated
+  UserInfo::GetAccountType
+  Pop $0
+  ${If} $0 == "Admin"
+    Push 1
+  ${Else}
+    Push 0
+  ${EndIf}
+FunctionEnd
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -52,15 +75,115 @@ Function .onInit
     Abort
   ${EndIf}
   SetRegView 64
+  StrCpy $Mode "install"
+  StrCpy $ModeFixed 0
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/PORTABLE" $R1
+  ${IfNot} ${Errors}
+    StrCpy $Mode "portable"
+    StrCpy $ModeFixed 1
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R0 "/INSTALL" $R1
+  ${IfNot} ${Errors}
+    StrCpy $ModeFixed 1
+  ${EndIf}
+  ${If} ${Silent}
+    StrCpy $ModeFixed 1
+  ${EndIf}
+  ${If} $Mode == "portable"
+    Call PortableDefaults
+  ${ElseIf} $ModeFixed == 1
+    Call IsAdmin
+    Pop $0
+    ${If} $0 != 1
+      ${If} ${Silent}
+        Abort
+      ${EndIf}
+      ExecShell "runas" "$EXEPATH" "/INSTALL"
+      Quit
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function PortableDefaults
+  ; keep a /D= folder given on the command line; otherwise next to the setup file (e.g. the USB stick)
+  ${If} $INSTDIR == "$PROGRAMFILES64\AIK3"
+  ${OrIf} $INSTDIR == ""
+    StrCpy $INSTDIR "$EXEDIR\AIK3-Portable"
+  ${EndIf}
+FunctionEnd
+
+Function ModePage
+  ${If} $ModeFixed == 1
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "طريقة الاستخدام" "اختر تثبيت ك3 على هذا الجهاز أو إنشاء نسخة محمولة"
+  nsDialogs::Create 1018
+  Pop $0
+  ${NSD_CreateRadioButton} 0 0 100% 14u "تثبيت على هذا الجهاز (موصى به)"
+  Pop $RadioInstall
+  ${NSD_CreateLabel} 14u 15u 95% 30u "يُثبَّت في Program Files مع اختصار على سطح المكتب ومنع اتصال المحرك بالإنترنت عبر جدار ويندوز. يتطلب صلاحية المسؤول."
+  Pop $0
+  ${NSD_CreateRadioButton} 0 52u 100% 14u "نسخة محمولة (فلاشة أو أي مجلد — بدون تثبيت)"
+  Pop $RadioPortable
+  ${NSD_CreateLabel} 14u 67u 95% 40u "تُنسخ في مجلد تختاره (مثل الفلاشة) وتعمل من الملف AIK3.exe على أي جهاز ويندوز دون صلاحية المسؤول. المكتبة والإعدادات تُحفظ داخل المجلد نفسه وتنتقل معه."
+  Pop $0
+  ${If} $Mode == "portable"
+    ${NSD_Check} $RadioPortable
+  ${Else}
+    ${NSD_Check} $RadioInstall
+  ${EndIf}
+  nsDialogs::Show
+FunctionEnd
+
+Function ModePageLeave
+  ${NSD_GetState} $RadioPortable $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $Mode "portable"
+    Call PortableDefaults
+  ${Else}
+    StrCpy $Mode "install"
+    Call IsAdmin
+    Pop $0
+    ${If} $0 != 1
+      ; relaunch elevated for the full installation
+      ExecShell "runas" "$EXEPATH" "/INSTALL"
+      Quit
+    ${EndIf}
+    StrCpy $INSTDIR "$PROGRAMFILES64\AIK3"
+  ${EndIf}
+FunctionEnd
+
+Function DirPre
+  ${If} $Mode == "portable"
+    StrCpy $DirText "اختر المجلد الذي ستُنشأ فيه النسخة المحمولة (مثل الفلاشة E:\AIK3-Portable). يُفضّل أن يكون اسم المجلد بالإنجليزية. المساحة المطلوبة نحو 2.5 جيجابايت."
+  ${Else}
+    StrCpy $DirText "سيُثبَّت ك3 في المجلد التالي."
+  ${EndIf}
 FunctionEnd
 
 Function un.onInit
   SetRegView 64
 FunctionEnd
 
+!macro CopyModels
+  DetailPrint "نسخ النموذج الذكي ونموذج التعرف على الصوت (قد يستغرق دقيقة)…"
+  SetOutPath "$INSTDIR\models"
+  SetCompress off
+  File "${STAGE}/models/${MODEL_FILE}"
+  File "${STAGE}/models/${WHISPER_FILE}"
+  SetCompress auto
+!macroend
+
 Function LaunchApp
-  ; start through Explorer so the app runs as the signed-in user, not elevated
-  Exec '"$WINDIR\explorer.exe" "$SMPROGRAMS\ك3\ك3 المساعد الذكي.lnk"'
+  ${If} $Mode == "portable"
+    Exec '"$INSTDIR\AIK3.exe"'
+  ${Else}
+    ; start through Explorer so the app runs as the signed-in user, not elevated
+    Exec '"$WINDIR\explorer.exe" "$SMPROGRAMS\ك3\ك3 المساعد الذكي.lnk"'
+  ${EndIf}
 FunctionEnd
 
 !macro RunStage STAGE_NAME
@@ -86,28 +209,37 @@ FunctionEnd
 !macroend
 
 Section "Install"
-  SetShellVarContext all
-  StrCpy $PS "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
-  IfFileExists "$PS" +2 0
-    StrCpy $PS "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
-
-  InitPluginsDir
-  SetOutPath "$PLUGINSDIR"
-  File "${STAGE}/setup/Install-Core.ps1"
-  File "${STAGE}/setup/Configure-Installation.ps1"
-  !insertmacro RunStage preflight
+  ; files are stored once in the setup and shared by both modes
+  ${If} $Mode != "portable"
+    SetShellVarContext all
+    StrCpy $PS "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+    IfFileExists "$PS" +2 0
+      StrCpy $PS "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+    InitPluginsDir
+    SetOutPath "$PLUGINSDIR"
+    File "${STAGE}/setup/Install-Core.ps1"
+    File "${STAGE}/setup/Configure-Installation.ps1"
+    !insertmacro RunStage preflight
+  ${Else}
+    DetailPrint "إنشاء النسخة المحمولة في: $INSTDIR"
+  ${EndIf}
 
   DetailPrint "نسخ ملفات التطبيق…"
   SetOutPath "$INSTDIR"
   File /r /x models /x setup "${STAGE}/*.*"
-
-  DetailPrint "نسخ النموذج الذكي (قد يستغرق دقيقة)…"
-  SetOutPath "$INSTDIR\models"
-  SetCompress off
-  File "${STAGE}/models/${MODEL_FILE}"
-  SetCompress auto
-
+  !insertmacro CopyModels
   SetOutPath "$INSTDIR"
+
+  ${If} $Mode == "portable"
+    FileOpen $0 "$INSTDIR\portable.txt" w
+    FileWrite $0 "AIK3 portable copy: data is kept in the Data folder next to AIK3.exe$\r$\n"
+    FileClose $0
+    CreateDirectory "$INSTDIR\Data"
+    CreateDirectory "$INSTDIR\Output"
+    DetailPrint "اكتملت النسخة المحمولة. شغّلها من الملف AIK3.exe"
+    Return
+  ${EndIf}
+
   DetailPrint "التحقق من الملفات وتهيئة العزل عن الإنترنت…"
   !insertmacro RunStage configure
 

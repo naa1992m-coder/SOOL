@@ -55,7 +55,13 @@ def missing_values(draft: str, values: dict) -> list[str]:
     miss = []
     for label, v in values.items():
         v = str(v or "").strip()
-        if not v or len(v) < 2:
+        if not v:
+            continue
+        if re.fullmatch(r"[0-9٠-٩۰-۹]", v):   # a single digit must stand alone (5 days, not «خمسة»)
+            if not re.search(r"(?<![0-9/\-.])" + _n(v) + r"(?![0-9/\-.])", _n(draft)):
+                miss.append(f"{label}: {v}")
+            continue
+        if len(v) < 2:
             continue
         vn = normalize(_n(v))
         if _DATE.fullmatch(_n(v).strip().rstrip("هـ").strip()):

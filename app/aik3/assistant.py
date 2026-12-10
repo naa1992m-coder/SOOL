@@ -201,6 +201,64 @@ def improve_messages(text: str, instruction: str):
             {"role": "user", "content": "التعليمات: %s\n\nالنص:\n%s" % (instruction, text)}]
 
 
+REPHRASE_MODES = {
+    "formal": ("صياغة رسمية", "أعد صياغة النص بلغة عربية رسمية إدارية سليمة وواضحة."),
+    "military": ("صياغة عسكرية", "أعد صياغة النص بأسلوب المراسلات العسكرية السعودية: موجز، مباشر، بعبارات مثل «نفيدكم» و«للاطلاع وإكمال اللازم» و«نأمل»، دون مبالغة."),
+    "concise": ("اختصار", "اختصر النص إلى أقل عدد من الكلمات مع الإبقاء على كل المعلومات المهمة."),
+    "expand": ("توسيع", "وسّع النص بجمل توضيحية مناسبة دون إضافة أي وقائع أو أرقام أو أسماء جديدة."),
+    "correct": ("تصحيح لغوي وإملائي", "صحّح الأخطاء الإملائية والنحوية وعلامات الترقيم فقط، وغيّر أقل قدر ممكن من الكلمات."),
+    "simple": ("تبسيط", "أعد كتابة النص بلغة بسيطة سهلة الفهم."),
+    "bullets": ("نقاط مرتبة", "حوّل النص إلى نقاط مرتبة ومختصرة، كل نقطة في سطر يبدأ بشرطة."),
+    "polite": ("أكثر لباقة", "أعد صياغة النص بأسلوب مهذب ولبق يناسب مخاطبة المسؤولين."),
+    "options": ("ثلاث صيغ بديلة", "اكتب ثلاث صيغ بديلة مختلفة للنص، مرقّمة ١ و٢ و٣، كل صيغة في فقرة."),
+}
+
+
+def rephrase_messages(text: str, mode: str = "formal", extra: str = ""):
+    title, how = REPHRASE_MODES.get(mode, REPHRASE_MODES["formal"])
+    rules = ("قواعد إلزامية: احتفظ بكل الأسماء والأرقام والتواريخ والرتب وأرقام المراجع كما هي حرفيًا، "
+             "واكتب الأرقام بالأرقام كما وردت (5 وليس خمسة). لا تضف اسم عائلة أو لقبًا أو جهة أو تاريخًا أو أي معلومة "
+             "لم ترد في النص. لا تستخدم الأقواس المربعة ولا التنسيق (مثل **). لا تكتب مقدمة أو شرحًا؛ أعد النص الناتج فقط.")
+    sys = system_prompt("مهمتك: %s %s %s" % (how, rules, ("تعليمات إضافية: " + extra) if extra else ""))
+    return [{"role": "system", "content": sys}, {"role": "user", "content": text}]
+
+
+_NUM_WORDS = {
+    "1": ["واحد", "واحدة"], "2": ["اثنين", "اثنان", "اثنتين", "اثنتان", "يومين", "شهرين"], "3": ["ثلاثة", "ثلاث"],
+    "4": ["أربعة", "اربعة", "أربع", "اربع"], "5": ["خمسة", "خمس"], "6": ["ستة", "ست"], "7": ["سبعة", "سبع"],
+    "8": ["ثمانية", "ثماني", "ثمان"], "9": ["تسعة", "تسع"], "10": ["عشرة", "عشر"], "20": ["عشرين", "عشرون"],
+    "30": ["ثلاثين", "ثلاثون"], "15": ["خمسة عشر", "خمس عشرة"], "12": ["اثني عشر", "اثنا عشر", "اثنتي عشرة"],
+}
+
+
+def restore_digits(out: str, keep: dict) -> str:
+    """Put back numbers that the model spelled out in words (5 → «خمسة»), only for numbers from the source text."""
+    from . import verify
+    for v in keep.values():
+        d = v.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+        if d not in _NUM_WORDS or not verify.missing_values(out, {"n": v}):
+            continue
+        for w in sorted(_NUM_WORDS[d], key=len, reverse=True):
+            new, n = re.subn(r"(?<![ء-ي])" + w + r"(?![ء-ي])", v if w not in ("يومين", "شهرين") else v + " " + w[:-2].replace("ين", ""), out, count=1)
+            if n:
+                out = new
+                break
+    return out
+
+
+_PROTECT = re.compile(r"[0-9٠-٩]+(?:\s*[/\-.]\s*[0-9٠-٩]+)*")
+
+
+def protected_values(text: str) -> dict:
+    """Numbers, dates and reference numbers that a rephrased text must keep."""
+    vals = {}
+    for m in _PROTECT.finditer(text):
+        v = m.group(0).strip()
+        if v and v not in vals.values():
+            vals["رقم/تاريخ %d" % (len(vals) + 1)] = v
+    return vals
+
+
 # ------------------------------------------------------------------ structured outputs
 SLIDES_SCHEMA = {
     "type": "object",

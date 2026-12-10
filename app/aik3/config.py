@@ -7,7 +7,7 @@ APP_NAME = "AIK3"
 APP_TITLE = "ai ك3 — المساعد الذكي والمكتبة"
 COPYRIGHT_OWNER = "ناصر مشيخي"
 COPYRIGHT = "© 2026 ناصر مشيخي — جميع الحقوق محفوظة"
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 
 IS_WINDOWS = sys.platform.startswith("win")
 
@@ -16,12 +16,16 @@ APP_DIR = Path(__file__).resolve().parent.parent
 # installation root (contains Python/, runtime/, models/, app/)
 INSTALL_DIR = APP_DIR.parent
 WEB_DIR = APP_DIR / "web"
+# portable copy (USB stick / any folder): data and outputs live next to the program
+PORTABLE = (INSTALL_DIR / "portable.txt").is_file()
 
 
 def _data_dir() -> Path:
     env = os.environ.get("AIK3_DATA")
     if env:
         return Path(env)
+    if PORTABLE:
+        return INSTALL_DIR / "Data"
     if IS_WINDOWS:
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(base) / APP_NAME
@@ -32,6 +36,8 @@ def _output_dir() -> Path:
     env = os.environ.get("AIK3_OUTPUT")
     if env:
         return Path(env)
+    if PORTABLE:
+        return INSTALL_DIR / "Output"
     docs = Path.home() / "Documents"
     if IS_WINDOWS:
         try:
@@ -102,3 +108,32 @@ def find_model() -> Path | None:
             if ggufs:
                 return ggufs[0]
     return None
+
+
+def find_whisper() -> tuple[Path | None, Path | None]:
+    """Offline speech recognition: (whisper-cli executable, ggml model)."""
+    exe = None
+    env = os.environ.get("AIK3_WHISPER")
+    if env and Path(env).is_file():
+        exe = Path(env)
+    else:
+        base = INSTALL_DIR / "runtime" / "whisper"
+        names = ["whisper-cli.exe", "whisper-cli-avx.exe"] if IS_WINDOWS else ["whisper-cli"]
+        if IS_WINDOWS and not cpu_has_avx2():
+            names.reverse()
+        for name in names:
+            if (base / name).is_file():
+                exe = base / name
+                break
+    model = None
+    env = os.environ.get("AIK3_WHISPER_MODEL")
+    if env and Path(env).is_file():
+        model = Path(env)
+    else:
+        for d in (INSTALL_DIR / "models", DATA_DIR / "models"):
+            if d.is_dir():
+                bins = sorted(d.glob("ggml-*.bin"))
+                if bins:
+                    model = bins[0]
+                    break
+    return exe, model

@@ -102,7 +102,7 @@ function md(src) {
 const KINDS = {
   document: ["مستند", "#1f5fa8", "doc"], scan: ["ممسوح", "#7c3aed", "scan"], image: ["صورة", "#db2777", "image"],
   letter: ["خطاب", "#0f766e", "letter"], note: ["ملاحظة", "#d97706", "doc"], output: ["مُنشأ", "#2e8b9a", "bolt"], chat: ["محادثة", "#475569", "chat"],
-  device: ["من الجهاز", "#334155", "drive"],
+  device: ["من الجهاز", "#334155", "drive"], audio: ["تفريغ صوتي", "#b45309", "mic"],
 };
 const kindIcon = k => { const [, c, i] = KINDS[k] || KINDS.document; return `<div class="kind-ic" style="background:${c}">${icon(i)}</div>`; };
 const kindName = k => (KINDS[k] || [k])[0];
@@ -162,6 +162,7 @@ const PAGES = {
   docs: { t: "استوديو المستندات", s: "Word · PowerPoint · Excel", i: "doc" },
   briefings: { t: "الإيجازات", s: "عروض موقف سير العمل بنسب الإنجاز والصور — PowerPoint وPDF", i: "chart" },
   images: { t: "أدوات الصور", s: "تصاميم، شهادات، رسوم بيانية وتحرير صور", i: "image" },
+  tools: { t: "الأدوات الذكية", s: "الصوت · التعرف على الملفات · صياغة الجمل · ترتيب الملفات", i: "mic" },
   sep2: null,
   memory: { t: "الذاكرة والتعلّم", s: "ما يتذكره المساعد وما تعلمه من أعمالك المعتمدة", i: "brain" },
   security: { t: "الأمان والسرية", s: "قفل التطبيق، سجل العمليات، إخفاء البيانات الحساسة، والوثائق السرية", i: "shield" },
@@ -263,6 +264,8 @@ VIEWS.home = async view => {
     ["import", "drive", "#1f5fa8", "استيراد ملفات", "من القرص أو الفلاشة"], ["data", "table", "#d97706", "إدخال بيانات", "من نص إلى جدول"],
     ["docs", "word", "#2b579a", "مستند Word", "كتابة وتنسيق عربي"], ["docs/slides", "ppt", "#c43e1c", "عرض PowerPoint", "شرائح احترافية"],
     ["docs/excel", "xls", "#217346", "جدول Excel", "جداول منسقة"], ["briefings", "chart", "#2f5a2c", "إيجاز موقف", "PowerPoint وPDF بالنسب والصور"],
+    ["tools/voice", "mic", "#b45309", "الإملاء الصوتي", "تحدث ويكتب عنك"], ["tools/recognize", "eye", "#0e7490", "التعرف على ملف", "نوعه وموضوعه وتاريخه"],
+    ["tools/rephrase", "pen", "#6d28d9", "صياغة الجمل", "رسمية، عسكرية، مختصرة"], ["tools/organize", "sort", "#475569", "ترتيب الملفات", "حسب النوع والسنة"],
   ];
   view.append(h(`<div class="grid g4 mt">${quick.map(([p, i, c, t, d]) => `<div class="card quick" data-go="${p}"><div class="ic-wrap" style="background:${c}">${icon(i)}</div><b>${t}</b><span>${d}</span></div>`).join("")}</div>`));
   $$("[data-go]", view).forEach(el => el.onclick = () => { const [p, a] = el.dataset.go.split("/"); go(p, a); });
@@ -292,11 +295,13 @@ VIEWS.chat = async view => {
         </div>
         <div class="row" style="align-items:flex-end">
           <textarea class="in" id="chat-in" placeholder="اكتب رسالتك… (Enter للإرسال، Shift+Enter لسطر جديد)" rows="2" style="flex:1"></textarea>
+          <span id="chat-mic"></span>
           <button class="btn primary" id="chat-send" style="height:56px">${icon("send")} إرسال</button>
         </div>
       </div>
     </div></div>`));
   const input = $("#chat-in"), msgsEl = $("#msgs");
+  $("#chat-mic").replaceWith(micButton(input, { style: "height:56px" }));
   $$("[data-cmd]", view).forEach(b => b.onclick = () => { input.value = b.dataset.cmd + input.value.replace(/^\/\S+\s*/, ""); input.focus(); });
 
   async function loadList() {
@@ -331,6 +336,7 @@ VIEWS.chat = async view => {
     if (meta.file_error) el.append(h(`<div class="small" style="color:var(--danger)">${esc(meta.file_error)}</div>`));
     const acts = h(`<div class="msg-actions">
       <button class="btn" data-a="copy">${icon("copy")} نسخ</button>
+      <button class="btn" data-a="speak" title="قراءة الرد بصوت مسموع">${icon("speaker")} استماع</button>
       <button class="btn" data-a="docx">${icon("word")} Word</button>
       <button class="btn" data-a="letter">${icon("letter")} خطاب رسمي</button>
       <button class="btn" data-a="pptx">${icon("ppt")} عرض</button>
@@ -342,6 +348,7 @@ VIEWS.chat = async view => {
     $$("[data-a]", acts).forEach(b => b.onclick = () => msgAction(b, b.dataset.a, content, el));
   }
   async function msgAction(btn, a, content, el) {
+    if (a === "speak") return speak(content);
     const prevUser = el.previousElementSibling && el.previousElementSibling.classList.contains("user") ? el.previousElementSibling.innerText : "";
     const title = (prevUser || content).replace(/^\/\S+\s*/, "").slice(0, 50).trim() || "مستند";
     if (a === "copy") { await navigator.clipboard.writeText(content); return toast("نُسخ النص", "ok"); }
@@ -599,6 +606,8 @@ VIEWS.letters = async view => {
       <label class="f" style="flex:1">الطول<select class="in" id="l-len"><option>متوسط</option><option>قصير</option><option>مفصل</option></select></label></div>
       <button class="btn primary mt" id="l-gen" style="width:100%;justify-content:center">${icon("bolt")} صياغة الخطاب</button></div>`;
     $("#l-gen").onclick = generate;
+    const pre = sessionStorage.getItem("aik3-letter-notes"); if (pre) { $("#l-notes").value = pre; sessionStorage.removeItem("aik3-letter-notes"); }
+    if ((state.status || {}).voice !== false) $("#l-notes").after(micButton($("#l-notes"), { label: " إملاء الملاحظات", style: "margin-top:6px" }));
     // sensible defaults: today's Hijri date, weekday and the approver from settings
     const st = state.settings || {}, setF = (k, v) => { const el = $(`[data-field="${k}"]`); if (el && !el.value && v) el.value = v; };
     setF("التاريخ (هجري)", hijriToday().replace("هـ", "")); setF("اليوم", weekdayAr());
@@ -1274,6 +1283,255 @@ VIEWS.memory = async view => {
   }
   $("#g-add").onclick = async () => { try { await POST("/glossary", { term: $("#g-t").value, meaning: $("#g-m").value }); $("#g-t").value = $("#g-m").value = ""; loadGl(); } catch (e) { toast(e.message, "err"); } };
   loadFacts(); loadEx(); loadGl();
+};
+
+
+/* ------------------------------------------------------------ voice (offline) */
+function encodeWav(samples, rate) {
+  const buf = new ArrayBuffer(44 + samples.length * 2), v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + samples.length * 2, true); w(8, "WAVE"); w(12, "fmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) { const x = Math.max(-1, Math.min(1, samples[i])); v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true); }
+  return new Blob([buf], { type: "audio/wav" });
+}
+async function to16k(audioBuffer) {
+  const len = Math.ceil(audioBuffer.duration * 16000);
+  const off = new OfflineAudioContext(1, Math.max(1, len), 16000);
+  const src = off.createBufferSource(); src.buffer = audioBuffer; src.connect(off.destination); src.start();
+  return (await off.startRendering()).getChannelData(0);
+}
+async function fileToWav(file) {
+  const ctx = new AudioContext();
+  try { return encodeWav(await to16k(await ctx.decodeAudioData(await file.arrayBuffer())), 16000); }
+  catch { throw new Error("تعذر قراءة الملف الصوتي. الصيغ المدعومة: MP3 وWAV وM4A وOGG وMP4."); }
+  finally { ctx.close(); }
+}
+class Recorder {
+  async start() {
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    this.ctx = new AudioContext(); this.chunks = [];
+    const src = this.ctx.createMediaStreamSource(this.stream);
+    this.node = this.ctx.createScriptProcessor(4096, 1, 1);
+    this.node.onaudioprocess = e => this.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    src.connect(this.node); this.node.connect(this.ctx.destination);
+    this.t0 = Date.now();
+  }
+  async stop() {
+    this.node.disconnect(); this.stream.getTracks().forEach(t => t.stop());
+    const n = this.chunks.reduce((a, c) => a + c.length, 0), all = new Float32Array(n);
+    let o = 0; for (const c of this.chunks) { all.set(c, o); o += c.length; }
+    const buf = this.ctx.createBuffer(1, Math.max(1, n), this.ctx.sampleRate); buf.copyToChannel(all, 0);
+    await this.ctx.close();
+    return encodeWav(await to16k(buf), 16000);
+  }
+}
+async function transcribeBlob(blob, query = "") {
+  return api("POST", "/voice/transcribe" + query, undefined, blob);
+}
+function insertAtCursor(el, text) {
+  const a = el.selectionStart ?? el.value.length, b = el.selectionEnd ?? el.value.length;
+  const sep = a > 0 && !/\s$/.test(el.value.slice(0, a)) ? " " : "";
+  el.value = el.value.slice(0, a) + sep + text + el.value.slice(b);
+  el.dispatchEvent(new Event("input")); el.focus();
+}
+/* A microphone button that dictates into a textarea / input (speech recognition runs on this computer). */
+function micButton(target, opts = {}) {
+  const b = h(`<button class="btn mic" type="button" title="إملاء صوتي — اضغط وتحدث ثم اضغط مرة أخرى للإيقاف" style="${opts.style || ""}">${icon("mic")}<span>${opts.label || ""}</span></button>`);
+  let rec = null, timer = null;
+  b.onclick = async () => {
+    if ((state.status || {}).voice === false) return toast("الإملاء الصوتي غير متوفر في هذه النسخة.", "err");
+    if (!rec) {
+      try { rec = new Recorder(); await rec.start(); }
+      catch (e) { rec = null; return toast("تعذر الوصول إلى الميكروفون. تأكد من توصيله والسماح للتطبيق باستخدامه.", "err"); }
+      b.classList.add("rec");
+      timer = setInterval(() => { $("span", b).textContent = " " + Math.round((Date.now() - rec.t0) / 1000) + " ث — اضغط للإيقاف"; }, 500);
+      return;
+    }
+    clearInterval(timer); b.classList.remove("rec");
+    const r = rec; rec = null;
+    b.disabled = true; $("span", b).textContent = " جارٍ التعرف…";
+    try {
+      const wav = await r.stop();
+      const res = await transcribeBlob(wav);
+      if (res.text) insertAtCursor(target, res.text); else toast("لم يُلتقط كلام واضح. حاول مرة أخرى بصوت أوضح.");
+    } catch (e) { toast(e.message, "err"); }
+    finally { b.disabled = false; $("span", b).textContent = opts.label || ""; }
+  };
+  return b;
+}
+/* Read text aloud with a voice installed on this computer (never an online voice). */
+function speak(text) {
+  const synth = window.speechSynthesis;
+  if (!synth) return toast("القراءة الصوتية غير مدعومة.", "err");
+  if (synth.speaking) { synth.cancel(); return; }
+  const clean = text.replace(/[#*_`>|]/g, " ").replace(/\s+/g, " ").trim();
+  const go = () => {
+    const voices = synth.getVoices().filter(v => v.localService);
+    const ar = voices.find(v => /^ar(-SA)?/i.test(v.lang) && /SA/i.test(v.lang)) || voices.find(v => /^ar/i.test(v.lang));
+    if (!ar) return toast("لا يوجد صوت عربي مثبت على الجهاز. من إعدادات ويندوز ← الوقت واللغة ← الكلام ← إضافة أصوات، أضف «العربية (السعودية)».", "err");
+    const u = new SpeechSynthesisUtterance(clean.slice(0, 6000)); u.voice = ar; u.lang = ar.lang; u.rate = 0.95;
+    synth.speak(u); toast("جارٍ القراءة — اضغط «استماع» مرة أخرى للإيقاف");
+  };
+  if (synth.getVoices().length) go(); else synth.onvoiceschanged = () => { synth.onvoiceschanged = null; go(); };
+}
+
+/* ------------------------------------------------------------ smart tools */
+VIEWS.tools = async (view, start) => {
+  view.append(h(`<div><div class="tabs"><button data-t="voice">${icon("mic")} الصوت</button><button data-t="recognize">${icon("eye")} التعرف على الملفات</button><button data-t="rephrase">${icon("pen")} صياغة الجمل</button><button data-t="organize">${icon("sort")} ترتيب الملفات</button></div><div id="tool-tab" class="mt"></div></div>`));
+  const T = {};
+  const st = state.status || {};
+
+  T.voice = async box => {
+    const vs = await GET("/voice/status");
+    box.innerHTML = `<div class="grid g2">
+      <div class="card"><h3>${icon("mic")} الإملاء الصوتي</h3>
+        ${vs.available ? `<p class="small muted">اضغط زر الميكروفون وتحدث بالعربية، ثم اضغط مرة أخرى. يعمل التعرف على الكلام على جهازك بالكامل دون إنترنت. زر الميكروفون متاح أيضًا في المساعد الذكي وصياغة الجمل.</p>` : `<div class="empty">محرك التعرف على الصوت غير موجود في هذه النسخة.</div>`}
+        <textarea class="in" id="vc-text" rows="9" placeholder="سيظهر النص هنا…"></textarea>
+        <div class="row mt" id="vc-acts"><span id="vc-mic"></span><button class="btn" id="vc-speak">${icon("speaker")} استماع</button><button class="btn" id="vc-copy">${icon("copy")} نسخ</button><button class="btn" id="vc-fix">${icon("pen")} تحسين الصياغة</button><button class="btn" id="vc-save">${icon("book")} حفظ بالمكتبة</button></div></div>
+      <div class="card"><h3>${icon("import")} تفريغ تسجيل صوتي</h3>
+        <p class="small muted">حوّل تسجيل اجتماع أو مكالمة أو ملاحظة صوتية إلى نص يُحفظ في المكتبة ويصبح قابلًا للبحث. الصيغ: MP3 وWAV وM4A وOGG وMP4.</p>
+        <label class="f">عنوان (اختياري)<input class="in" id="vf-title" placeholder="مثال: اجتماع القسم الأسبوعي"></label>
+        <div class="row mt"><input type="file" id="vf-file" accept="audio/*,video/mp4,.m4a,.mp3,.wav,.ogg" hidden><button class="btn primary" id="vf-pick" ${vs.available ? "" : "disabled"}>${icon("import")} اختيار ملف صوتي</button></div>
+        <div id="vf-out" class="mt small"></div>
+        <h4 class="mt">القراءة الصوتية</h4><p class="small muted">زر «استماع» يقرأ النص بصوت عربي مثبت على ويندوز (دون إنترنت). إن لم يوجد صوت عربي: الإعدادات ← الوقت واللغة ← الكلام ← إضافة أصوات ← العربية (السعودية).</p></div></div>`;
+    const ta = $("#vc-text", box);
+    if (vs.available) $("#vc-mic", box).replaceWith(micButton(ta, { label: " تحدّث" })); else $("#vc-mic", box).remove();
+    $("#vc-speak", box).onclick = () => ta.value.trim() && speak(ta.value);
+    $("#vc-copy", box).onclick = () => { navigator.clipboard.writeText(ta.value); toast("نُسخ", "ok"); };
+    $("#vc-fix", box).onclick = () => { sessionStorage.setItem("aik3-rephrase", ta.value); go("tools", "rephrase"); };
+    $("#vc-save", box).onclick = e => busy(e.currentTarget, async () => { if (!ta.value.trim()) throw new Error("لا يوجد نص."); await POST("/items", { title: "ملاحظة صوتية " + new Date().toLocaleString("ar-SA-u-nu-latn"), content: ta.value, kind: "audio" }); toast("حُفظ بالمكتبة", "ok"); });
+    $("#vf-pick", box).onclick = () => $("#vf-file", box).click();
+    $("#vf-file", box).onchange = async e => {
+      const f = e.target.files[0]; if (!f) return;
+      const out = $("#vf-out", box), btn = $("#vf-pick", box);
+      await busy(btn, async () => {
+        out.innerHTML = `<span class="spin"></span> جارٍ قراءة الملف…`;
+        const wav = await fileToWav(f);
+        const mins = Math.round(wav.size / 32000 / 60 * 10) / 10;
+        out.innerHTML = `<span class="spin"></span> جارٍ التفريغ (${mins} دقيقة صوت — قد يستغرق وقتًا مقاربًا لطول التسجيل)…`;
+        const title = $("#vf-title", box).value.trim() || f.name.replace(/\.[^.]+$/, "");
+        const r = await transcribeBlob(wav, "?save=1&title=" + encodeURIComponent(title));
+        out.innerHTML = `<b>تم التفريغ وحُفظ في المكتبة</b> (${r.seconds} ثانية)<div class="card mt" style="white-space:pre-wrap;max-height:260px;overflow:auto">${esc(r.text || "لم يُلتقط كلام.")}</div>`;
+        ta.value = r.text || "";
+      });
+      e.target.value = "";
+    };
+  };
+
+  T.recognize = async box => {
+    box.innerHTML = `<div class="grid g2"><div class="card"><h3>${icon("eye")} التعرف على ملف</h3>
+      <p class="small muted">ضع أي ملف (Word أو PDF أو صورة ممسوحة أو Excel…) ليحدد نوعه، وموضوعه، وتاريخه، ورقمه، والجهات، ودرجة السرية، والبيانات الحساسة، ويقترح له اسمًا ومجلدًا.</p>
+      <div class="drop" id="rc-drop">${icon("import")}<div>اسحب الملف هنا أو</div><div class="row" style="justify-content:center"><input type="file" id="rc-file" hidden><button class="btn primary" id="rc-pick">اختيار ملف</button></div></div>
+      <label class="row small mt"><input type="checkbox" id="rc-ai" checked> استخدام الذكاء الاصطناعي للملخص والجهات (أبطأ)</label></div>
+      <div class="card"><h3>النتيجة</h3><div id="rc-out"><div class="empty">${icon("eye")}<br>اختر ملفًا</div></div></div></div>`;
+    const show = info => {
+      const row = (k, v) => v ? `<tr><th style="width:150px">${k}</th><td>${v}</td></tr>` : "";
+      const fl = (info.fields || []).slice(0, 12).map(f => `<span class="chip gray" title="${esc(f.label)}">${esc(f.label)}: ${esc(f.value)}</span>`).join(" ");
+      const sensNames = { national_id: "رقم هوية", phone: "رقم جوال", iban: "آيبان", email: "بريد إلكتروني", military_no: "رقم عسكري" };
+      $("#rc-out", box).innerHTML = `<table class="grid-t">
+        ${row("الملف", esc(info.name))}${row("الصيغة", esc(info.kind) + " — " + fmtSize(info.size))}
+        ${row("نوع المستند", info.doc_type ? `<b>${esc(info.doc_type)}</b>` : `<span class="muted">غير محدد</span>`)}
+        ${row("الموضوع", esc(info.subject || ""))}${row("الجهة المرسلة", esc(info.sender || ""))}${row("المرسل إليه", esc(info.recipient || ""))}
+        ${row("السنة", esc([info.hijri_year && info.hijri_year + "هـ", info.gregorian_year && info.gregorian_year + "م"].filter(Boolean).join(" / ") || (info.file_year ? info.file_year + "م (تاريخ الملف)" : "")))}
+        ${row("درجة السرية", info.classification ? `<span class="chip" style="background:var(--danger)">${esc(info.classification)}</span>` : "")}
+        ${row("بيانات حساسة", (info.sensitive || []).map(k => sensNames[k] || k).join("، "))}
+        ${row("الملخص", esc(info.summary || ""))}${row("الإجراء المطلوب", esc(info.action || ""))}
+        ${row("كلمات مفتاحية", (info.keywords || []).map(esc).join("، "))}
+        ${row("في المكتبة", info.in_library ? "موجود مسبقًا: " + esc(info.in_library.title) : "")}
+        ${row("حجم النص", info.has_text ? info.chars + " حرف" : "لا يحتوي نصًا مقروءًا")}</table>
+        ${fl ? `<h4 class="mt">القيم المكتشفة</h4><div class="row" style="flex-wrap:wrap;gap:6px">${fl}</div>` : ""}
+        ${(info.notes || []).length ? `<div class="small muted mt">${info.notes.map(esc).join("<br>")}</div>` : ""}
+        <h4 class="mt">الاسم المقترح</h4><div class="row"><input class="in" id="rc-name" value="${esc(info.suggested_name || "")}" style="flex:1">${info.path ? `<button class="btn" id="rc-rename">إعادة التسمية</button>` : ""}</div>
+        <div class="small muted mt">المجلد المقترح: <b>${esc(info.suggested_folder || "")}</b></div>
+        ${info.excerpt ? `<details class="mt"><summary class="small">بداية النص</summary><div class="small" style="white-space:pre-wrap">${esc(info.excerpt)}</div></details>` : ""}`;
+      if ($("#rc-rename", box)) $("#rc-rename", box).onclick = e => busy(e.currentTarget, async () => { const r = await POST("/recognize/rename", { path: info.path, name: $("#rc-name", box).value }); info.path = r.path; toast("أعيدت التسمية: " + r.name, "ok"); });
+    };
+    const run = async (fn) => { $("#rc-out", box).innerHTML = `<div class="empty"><span class="spin"></span> جارٍ التعرف…</div>`; try { show(await fn()); } catch (e) { $("#rc-out", box).innerHTML = `<div class="empty">${esc(e.message)}</div>`; } };
+    const ai = () => $("#rc-ai", box).checked ? "1" : "0";
+    const upload = f => run(() => api("POST", "/recognize/upload?name=" + encodeURIComponent(f.name) + "&ai=" + ai(), undefined, f));
+    $("#rc-pick", box).onclick = async () => {
+      if (st.windows) return run(async () => { const r = await POST("/recognize/path", { pick: true, ai: ai() === "1" }); if (r.cancelled) throw new Error("لم يُختر ملف."); return r; });
+      $("#rc-file", box).click();
+    };
+    $("#rc-file", box).onchange = e => e.target.files[0] && upload(e.target.files[0]);
+    const drop = $("#rc-drop", box);
+    drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+    drop.ondragleave = () => drop.classList.remove("over");
+    drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); };
+  };
+
+  T.rephrase = async box => {
+    const modes = await GET("/rephrase/modes");
+    box.innerHTML = `<div class="grid g2"><div class="card"><h3>${icon("pen")} النص الأصلي</h3>
+      <textarea class="in" id="rp-in" rows="10" placeholder="اكتب أو الصق الجملة أو الفقرة…"></textarea>
+      <div class="row mt" style="flex-wrap:wrap;gap:6px">${modes.map((m, i) => `<button class="chip ${i ? "gray" : ""}" data-m="${m.id}" style="cursor:pointer;border:1px solid var(--line)">${esc(m.title)}</button>`).join("")}</div>
+      <label class="f mt">تعليمات إضافية (اختياري)<input class="in" id="rp-extra" placeholder="مثال: وجّهها إلى قائد الوحدة"></label>
+      <div class="row mt"><span id="rp-mic"></span><span class="spacer"></span><button class="btn primary" id="rp-go">${icon("bolt")} صياغة</button></div></div>
+      <div class="card"><h3>النتيجة</h3><div id="rp-out" class="bubble" style="min-height:180px;white-space:pre-wrap"></div><div id="rp-verify" class="mt"></div>
+      <div class="row mt"><button class="btn" id="rp-copy">${icon("copy")} نسخ</button><button class="btn" id="rp-use">↩ استخدامها كنص أصلي</button><button class="btn" id="rp-speak">${icon("speaker")} استماع</button><button class="btn" id="rp-letter">${icon("letter")} خطاب رسمي</button></div></div></div>`;
+    const inp = $("#rp-in", box), out = $("#rp-out", box);
+    inp.value = sessionStorage.getItem("aik3-rephrase") || ""; sessionStorage.removeItem("aik3-rephrase");
+    if (st.voice !== false) $("#rp-mic", box).replaceWith(micButton(inp, { label: " إملاء" }));
+    let mode = modes[0].id;
+    $$("[data-m]", box).forEach(b => b.onclick = () => { mode = b.dataset.m; $$("[data-m]", box).forEach(x => x.classList.toggle("gray", x !== b)); });
+    $("#rp-go", box).onclick = e => busy(e.currentTarget, async () => {
+      if (!inp.value.trim()) throw new Error("اكتب النص أولًا.");
+      let acc = ""; out.textContent = ""; $("#rp-verify", box).innerHTML = "";
+      await stream("/rephrase", { text: inp.value, mode, extra: $("#rp-extra", box).value }, {
+        token: t => { acc += t.t; out.textContent = acc; },
+        status: x => { $("#rp-verify", box).innerHTML = `<span class="spin"></span> <span class="small muted">${esc(x.t)}</span>`; },
+        done: d => { out.textContent = d.text; $("#rp-verify", box).innerHTML = verifyBadge(d.verify); },
+        error: er => { throw new Error(er.error); },
+      });
+    });
+    $("#rp-copy", box).onclick = () => { navigator.clipboard.writeText(out.textContent); toast("نُسخ", "ok"); };
+    $("#rp-use", box).onclick = () => { if (out.textContent) inp.value = out.textContent; };
+    $("#rp-speak", box).onclick = () => out.textContent && speak(out.textContent);
+    $("#rp-letter", box).onclick = () => { sessionStorage.setItem("aik3-letter-notes", out.textContent || inp.value); go("letters"); };
+  };
+
+  T.organize = async box => {
+    const hist = await GET("/organize/history");
+    box.innerHTML = `<div class="grid g2"><div class="card"><h3>${icon("sort")} ترتيب مجلد</h3>
+      <p class="small muted">يقرأ الملفات ويحدد نوعها (محضر، برقية، خطاب، كشف…) وسنتها، ثم ينقلها إلى مجلدات فرعية داخل المجلد نفسه. تُعرض المعاينة أولًا، ولا يُنقل شيء حتى تضغط «تنفيذ»، ويمكن التراجع لاحقًا. لا يُسمح بمجلدات النظام.</p>
+      <label class="f">المجلد<div class="row" style="gap:6px"><input class="in" id="og-folder" style="direction:ltr;flex:1" placeholder="C:\\Users\\...\\Documents\\المعاملات"><button class="btn" id="og-pick" type="button">${icon("folder")} اختيار…</button></div></label>
+      <div class="grid g2 mt"><label class="f">طريقة الترتيب<select class="in" id="og-by"><option value="type">حسب نوع المستند</option><option value="year">حسب السنة</option><option value="type_year">النوع ثم السنة</option><option value="year_type">السنة ثم النوع</option><option value="ext">حسب صيغة الملف</option></select></label>
+        <div><label class="row small"><input type="checkbox" id="og-rename"> تسمية الملفات بأسماء واضحة (النوع - الموضوع - الرقم - التاريخ)</label>
+        <label class="row small"><input type="checkbox" id="og-rec"> تضمين المجلدات الفرعية</label></div></div>
+      <div class="row mt"><button class="btn primary" id="og-plan">${icon("eye")} معاينة</button></div>
+      <h4 class="mt">عمليات سابقة</h4><div id="og-hist" class="small">${hist.length ? hist.map(b => `<div class="row" style="padding:4px 0;border-bottom:1px solid var(--line)"><span style="flex:1">${esc(fmtDate(b.ts))} — ${b.n} ملف — <span style="direction:ltr;display:inline-block">${esc(b.folder)}</span></span>${b.undone >= b.n ? `<span class="chip gray">تم التراجع</span>` : `<button class="btn sm" data-undo="${esc(b.batch)}">تراجع</button>`}</div>`).join("") : `<span class="muted">لا توجد عمليات.</span>`}</div></div>
+      <div class="card"><h3>المعاينة</h3><div id="og-out"><div class="empty">${icon("sort")}<br>اختر مجلدًا ثم اضغط «معاينة»</div></div></div></div>`;
+    $("#og-pick", box).onclick = e => busy(e.currentTarget, async () => {
+      if (!st.windows) throw new Error("اختيار المجلد متاح على ويندوز؛ اكتب المسار يدويًا.");
+      const r = await POST("/organize/pick"); if (r.path) $("#og-folder", box).value = r.path;
+    });
+    $$("[data-undo]", box).forEach(b => b.onclick = () => busy(b, async () => { const r = await POST("/organize/undo", { batch: b.dataset.undo }); toast("أعيد " + r.restored + " ملف إلى مكانه" + (r.errors.length ? " — تعذر " + r.errors.length : ""), "ok"); T.organize(box); }));
+    $("#og-plan", box).onclick = e => busy(e.currentTarget, async () => {
+      const pl = await POST("/organize/plan", { folder: $("#og-folder", box).value.trim(), by: $("#og-by", box).value, rename: $("#og-rename", box).checked, recursive: $("#og-rec", box).checked });
+      const o = $("#og-out", box);
+      if (!pl.moves.length) { o.innerHTML = `<div class="empty">المجلد مرتب بالفعل — لا يوجد ما يُنقل (${pl.kept} ملف في مكانه).</div>`; return; }
+      o.innerHTML = `<div class="row" style="flex-wrap:wrap;gap:6px">${Object.entries(pl.summary).map(([k, n]) => `<span class="chip">${esc(k)}: ${n}</span>`).join("")}</div>
+        <div style="max-height:420px;overflow:auto" class="mt"><table class="grid-t"><tr><th><input type="checkbox" id="og-all" checked></th><th>الملف</th><th>ينقل إلى</th></tr>
+        ${pl.moves.map(m => `<tr><td><input type="checkbox" data-i="${m.i}" checked></td><td class="small"><bdi dir="rtl">${esc(m.rel_src.split(/[\\/]/).join(" ‹ "))}</bdi></td><td class="small"><b><bdi dir="rtl">${esc(m.rel_dst.split(/[\\/]/).join(" ‹ "))}</bdi></b><div class="muted">${esc(m.reason)}${m.renamed ? " — اسم جديد" : ""}</div></td></tr>`).join("")}</table></div>
+        ${pl.limited ? `<div class="small muted">عُرضت أول 1500 ملف فقط.</div>` : ""}
+        <div class="row mt"><button class="btn primary" id="og-apply">${icon("check")} تنفيذ الترتيب (${pl.moves.length})</button></div>`;
+      $("#og-all", o).onchange = ev => $$("[data-i]", o).forEach(c => c.checked = ev.target.checked);
+      $("#og-apply", o).onclick = ev => busy(ev.currentTarget, async () => {
+        const only = $$("[data-i]", o).filter(c => c.checked).map(c => +c.dataset.i);
+        if (!only.length) throw new Error("لم تختر أي ملف.");
+        if (!confirm(`نقل ${only.length} ملف إلى مجلدات فرعية؟ يمكنك التراجع لاحقًا.`)) return;
+        const r = await POST("/organize/apply", { plan_id: pl.plan_id, only });
+        toast(`رُتّب ${r.moved} ملف` + (r.errors.length ? ` — تعذر ${r.errors.length}` : ""), "ok");
+        T.organize(box);
+      });
+    });
+  };
+
+  const tabs = $$(".tabs button", view);
+  tabs.forEach(b => b.onclick = () => { tabs.forEach(x => x.classList.toggle("active", x === b)); T[b.dataset.t]($("#tool-tab")).catch(e => toast(e.message, "err")); });
+  (tabs.find(b => b.dataset.t === start) || tabs[0]).click();
 };
 
 /* ------------------------------------------------------------ settings */

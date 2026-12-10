@@ -14,6 +14,9 @@ env:
   PYTHON_NUGET: "3.12.10"
   MODEL_URL: https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf
   MODEL_SHA256: aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223
+  WHISPER_CPP_TAG: v1.9.4
+  WHISPER_MODEL_URL: https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin
+  WHISPER_MODEL_SHA256: ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb
 
 jobs:
   build:
@@ -28,6 +31,10 @@ jobs:
           mkdir llama && cd llama && git init -q && git remote add origin https://github.com/ggml-org/llama.cpp
           git fetch -q --depth 1 origin "$LLAMA_CPP_COMMIT" && git checkout -q FETCH_HEAD && cd ..
           installer/build-engine.sh llama "$PWD/engine/bin"
+      - name: Build whisper-cli.exe (offline speech recognition)
+        run: |
+          git clone -q --depth 1 --branch "$WHISPER_CPP_TAG" https://github.com/ggml-org/whisper.cpp whisper
+          installer/build-whisper.sh whisper "$PWD/whisper-out/bin"
       - name: Download Python, wheels and model
         run: |
           mkdir -p dl wheels model
@@ -37,11 +44,14 @@ jobs:
           curl -sSfL --retry 4 -o model/model.gguf "$MODEL_URL"
           echo "$MODEL_SHA256  model/model.gguf" | sha256sum -c -
           mv model/model.gguf model/Qwen3.5-2B-Q4_K_M.gguf
+          curl -sSfL --retry 4 -o model/ggml-small-q5_1.bin "$WHISPER_MODEL_URL"
+          echo "$WHISPER_MODEL_SHA256  model/ggml-small-q5_1.bin" | sha256sum -c -
       - name: Build installer
         run: |
           pip install --quiet pillow arabic-reshaper python-bidi
           PY_NUPKG=$PWD/dl/python.nupkg WHEELS=$PWD/wheels ENGINE=$PWD/engine/bin \
-          MODEL=$PWD/model/Qwen3.5-2B-Q4_K_M.gguf OUT=$PWD/aik3-build/out installer/build.sh
+          MODEL=$PWD/model/Qwen3.5-2B-Q4_K_M.gguf WHISPER=$PWD/whisper-out/bin WHISPER_MODEL=$PWD/model/ggml-small-q5_1.bin \
+          OUT=$PWD/aik3-build/out installer/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: engine
@@ -92,7 +102,7 @@ jobs:
           "installer exit code: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { throw "installer failed" }
           $dir = 'C:\Program Files\AIK3'
-          foreach ($f in 'Python\pythonw.exe','runtime\llama\llama-server.exe','app\app.py','manifest.json','uninstall.exe') {
+          foreach ($f in 'Python\pythonw.exe','runtime\llama\llama-server.exe','runtime\whisper\whisper-cli.exe','AIK3.exe','app\app.py','manifest.json','uninstall.exe') {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "missing $f" }
           }
           Get-ChildItem "$env:PUBLIC\Desktop","C:\Users\Public\Desktop" -Filter *.lnk -ErrorAction SilentlyContinue | Select-Object Name
@@ -116,6 +126,27 @@ jobs:
           Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
           Get-Process llama-server -ErrorAction SilentlyContinue | Stop-Process -Force
           if ($code -ne 0) { throw "smoke test failed" }
+      - name: Portable copy (no installation)
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem setup -Filter 'AIK3-Setup-*.exe' | Select-Object -First 1
+          $p = Start-Process $exe.FullName -ArgumentList '/S','/PORTABLE','/D=C:\AIK3P' -Wait -PassThru
+          "portable setup exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "portable setup failed" }
+          foreach ($f in 'AIK3.exe','portable.txt','Python\pythonw.exe','runtime\whisper\whisper-cli.exe','models\ggml-small-q5_1.bin','app\app.py') {
+            if (-not (Test-Path (Join-Path 'C:\AIK3P' $f))) { throw "portable copy is missing $f" }
+          }
+          if (Test-Path 'C:\AIK3P\uninstall.exe') { throw "portable copy must not register an uninstaller" }
+          Remove-Item Env:AIK3_DATA, Env:AIK3_OUTPUT -ErrorAction SilentlyContinue
+          $app = Start-Process 'C:\AIK3P\Python\python.exe' -ArgumentList '-B','-E','-s','C:\AIK3P\app\app.py','--no-window','--port','8766','--no-engine' -PassThru
+          Start-Sleep 6
+          $html = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8766/).Content
+          $token = [regex]::Match($html, 'token: "([^"]+)"').Groups[1].Value
+          $st = Invoke-RestMethod -Headers @{ 'X-Token' = $token } http://127.0.0.1:8766/api/status
+          "portable: $($st.portable)  data: $($st.data_dir)  output: $($st.output_dir)  voice: $($st.voice)"
+          Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+          if (-not $st.portable -or $st.data_dir -ne 'C:\AIK3P\Data' -or $st.output_dir -ne 'C:\AIK3P\Output') { throw "portable copy does not keep its data next to the program" }
+          if (-not (Test-Path 'C:\AIK3P\Data\aik3.db')) { throw "portable database not created" }
       - name: Silent uninstall
         shell: pwsh
         run: |
