@@ -1439,7 +1439,7 @@ VIEWS.tools = async (view, start) => {
     const vs = await GET("/voice/status");
     box.innerHTML = `<div class="grid g2">
       <div class="card"><h3>${icon("mic")} الإملاء الصوتي</h3>
-        ${vs.available ? `<p class="small muted">اضغط زر الميكروفون وتحدث بالعربية، ثم اضغط مرة أخرى. يعمل التعرف على الكلام على جهازك بالكامل دون إنترنت. زر الميكروفون متاح أيضًا في المساعد الذكي وصياغة الجمل.</p>` : `<div class="empty">محرك التعرف على الصوت غير موجود في هذه النسخة.</div>`}
+        ${vs.available ? `<p class="small muted">اضغط زر الميكروفون وتحدث بالعربية، ثم اضغط مرة أخرى. يعمل التعرف على الكلام على جهازك بالكامل دون إنترنت. زر الميكروفون متاح أيضًا في المساعد الذكي وصياغة الجمل.</p>` : `<div class="empty">التعرف على الصوت غير مفعّل في هذه النسخة الخفيفة. لتفعيله انسخ ملف نموذج الصوت <b>ggml-small-q5_1.bin</b> إلى مجلد <b>models</b> داخل مجلد البرنامج ثم أعد تشغيل التطبيق.</div>`}
         <textarea class="in" id="vc-text" rows="9" placeholder="سيظهر النص هنا…"></textarea>
         <div class="row mt" id="vc-acts"><span id="vc-mic"></span><button class="btn" id="vc-speak">${icon("speaker")} استماع</button><button class="btn" id="vc-copy">${icon("copy")} نسخ</button><button class="btn" id="vc-fix">${icon("pen")} تحسين الصياغة</button><button class="btn" id="vc-save">${icon("book")} حفظ بالمكتبة</button></div></div>
       <div class="card"><h3>${icon("import")} تفريغ تسجيل صوتي</h3>

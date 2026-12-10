@@ -52,6 +52,10 @@ jobs:
           PY_NUPKG=$PWD/dl/python.nupkg WHEELS=$PWD/wheels ENGINE=$PWD/engine/bin \
           MODEL=$PWD/model/Qwen3.5-2B-Q4_K_M.gguf WHISPER=$PWD/whisper-out/bin WHISPER_MODEL=$PWD/model/ggml-small-q5_1.bin \
           OUT=$PWD/aik3-build/out installer/build.sh
+          # lighter installer without the speech model (direct-download release)
+          PY_NUPKG=$PWD/dl/python.nupkg WHEELS=$PWD/wheels ENGINE=$PWD/engine/bin \
+          MODEL=$PWD/model/Qwen3.5-2B-Q4_K_M.gguf WHISPER=$PWD/whisper-out/bin WHISPER_MODEL=none \
+          OUT=$PWD/aik3-build/out installer/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: engine
@@ -61,6 +65,11 @@ jobs:
         with:
           name: AIK3-Setup
           path: aik3-build/out/AIK3-Setup-*.exe*
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AIK3-Setup-Lite
+          path: aik3-build/out/AIK3-Setup-Lite-*.exe*
           compression-level: 0
           retention-days: 7
 
@@ -161,3 +170,29 @@ jobs:
           "uninstaller exit code: $($p.ExitCode)"
           if (Test-Path 'C:\Program Files\AIK3\runtime') { throw "files left behind" }
           if (Get-NetFirewallRule -Group 'AIK3 Offline' -ErrorAction SilentlyContinue) { throw "firewall rules left behind" }
+  publish:
+    # Direct-download release of the tested Lite installer (no zip, no sign-in).
+    needs: [build, test-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AIK3-Setup-Lite
+          path: dist
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          EXE=$(ls dist/AIK3-Setup-Lite-*.exe | head -1)
+          VER=$(basename "$EXE" .exe | sed 's/AIK3-Setup-Lite-//')
+          TAG="v$VER-lite"
+          (cd dist && sha256sum AIK3-Setup-Lite-*.exe > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          printf '%s\n' "ك3 — مساعد ذكي ومكتبة تعمل دون شبكة. الإصدار $VER (النسخة الخفيفة، دون نموذج التعرف على الصوت)." \
+            "حمّل AIK3-Setup-Lite-$VER.exe وشغّله، ثم اختر: تثبيت على الجهاز، أو نسخة محمولة دون تثبيت." \
+            "التطبيق لا يعمل أثناء اتصال الجهاز بالشبكة." > notes.txt
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" "$EXE" dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "AIK3 $VER Lite" --notes-file notes.txt --prerelease
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[]|"\(.name) \(.size) \(.url)"'

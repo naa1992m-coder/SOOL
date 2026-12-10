@@ -78,8 +78,14 @@ cp "$HERE/THIRD_PARTY.txt" "$STAGE/THIRD_PARTY.txt"
 echo "== Model"
 MODEL_FILE="$(basename "$MODEL")"
 ln "$MODEL" "$STAGE/models/$MODEL_FILE" 2>/dev/null || cp "$MODEL" "$STAGE/models/$MODEL_FILE"
-WHISPER_FILE="$(basename "$WHISPER_MODEL")"
-ln "$WHISPER_MODEL" "$STAGE/models/$WHISPER_FILE" 2>/dev/null || cp "$WHISPER_MODEL" "$STAGE/models/$WHISPER_FILE"
+# WHISPER_MODEL=none builds the lighter "Lite" installer without the speech model
+# (voice dictation then stays off until a ggml-*.bin is copied into models/).
+if [ "$WHISPER_MODEL" = none ]; then
+  WHISPER_FILE=""; SUFFIX="-Lite"
+else
+  WHISPER_FILE="$(basename "$WHISPER_MODEL")"; SUFFIX=""
+  ln "$WHISPER_MODEL" "$STAGE/models/$WHISPER_FILE" 2>/dev/null || cp "$WHISPER_MODEL" "$STAGE/models/$WHISPER_FILE"
+fi
 
 echo "== Setup scripts (UTF-8 with BOM for Windows PowerShell 5.1)"
 for s in Install-Core.ps1 Configure-Installation.ps1; do
@@ -119,7 +125,7 @@ PY
 MANIFEST_SHA=$(sha256sum "$STAGE/manifest.json" | cut -d' ' -f1)
 
 echo "== makensis"
-OUTFILE="$OUT/AIK3-Setup-$VERSION.exe"
+OUTFILE="$OUT/AIK3-Setup$SUFFIX-$VERSION.exe"
 makensis -V2 -INPUTCHARSET UTF8 \
   -DSTAGE="$STAGE" -DOUTFILE="$OUTFILE" -DVERSION="$VERSION" \
   -DMANIFEST_SHA="$MANIFEST_SHA" -DMODEL_FILE="$MODEL_FILE" -DWHISPER_FILE="$WHISPER_FILE" \

@@ -173,7 +173,9 @@ FunctionEnd
   SetOutPath "$INSTDIR\models"
   SetCompress off
   File "${STAGE}/models/${MODEL_FILE}"
+  !if "${WHISPER_FILE}" != ""
   File "${STAGE}/models/${WHISPER_FILE}"
+  !endif
   SetCompress auto
 !macroend
 
