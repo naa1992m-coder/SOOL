@@ -5,7 +5,7 @@ AIK3 bundles the following third-party components:
 - Python 3.12 (PSF License) — https://www.python.org
 - llama.cpp / ggml (MIT License) — https://github.com/ggml-org/llama.cpp
 - whisper.cpp (MIT License) — https://github.com/ggml-org/whisper.cpp
-- Tesseract OCR 5 (Apache License 2.0) — https://github.com/tesseract-ocr/tesseract ; Windows build by UB Mannheim; Arabic/English data from tessdata_best (Apache-2.0) and its bundled libraries (Leptonica: BSD-2; libpng, libjpeg-turbo, libtiff, zlib, libwebp, giflib, openjpeg, libarchive, ICU, Pango/Cairo/HarfBuzz and others under their own permissive or LGPL licences)
+- Tesseract OCR 5 (Apache License 2.0) — https://github.com/tesseract-ocr/tesseract ; Windows build by UB Mannheim; Arabic/English data from tessdata_fast (Apache-2.0) and its bundled libraries (Leptonica: BSD-2; libpng, libjpeg-turbo, libtiff, zlib, libwebp, giflib, openjpeg, libarchive, ICU, Pango/Cairo/HarfBuzz and others under their own permissive or LGPL licences)
 - Whisper "small" speech recognition model, ggml quantisation (MIT License) — OpenAI; converted by the whisper.cpp project
 - Qwen3.5-2B model, GGUF quantisation (Apache License 2.0) — Qwen team, Alibaba Cloud; quantised by Unsloth
 - PyMuPDF (AGPL-3.0 or commercial license from Artifex) — https://pymupdf.readthedocs.io

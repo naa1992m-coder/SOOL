@@ -20,7 +20,8 @@ env:
 
 jobs:
   tesseract:
-    # Offline Arabic/English OCR engine for Windows (Tesseract 5, UB Mannheim build) + best-quality language data.
+    # Offline Arabic/English OCR engine for Windows (Tesseract 5, UB Mannheim build) + language data.
+    # tessdata_fast: tessdata_best's Arabic model drops whole lines of plain printed text (checked below).
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -34,8 +35,10 @@ jobs:
           Copy-Item "$src\tesseract.exe", "$src\*.dll" tess\
           if (Test-Path "$src\tessdata\configs") { Copy-Item -Recurse "$src\tessdata\configs" tess\tessdata\ }
           foreach ($l in 'ara','eng','osd') {
-            Invoke-WebRequest -UseBasicParsing -OutFile "tess\tessdata\$l.traineddata" "https://github.com/tesseract-ocr/tessdata_best/raw/main/$l.traineddata"
+            Invoke-WebRequest -UseBasicParsing -OutFile "tess\tessdata\$l.traineddata" "https://github.com/tesseract-ocr/tessdata_fast/raw/main/$l.traineddata"
           }
+          New-Item -ItemType Directory -Force best | Out-Null
+          Invoke-WebRequest -UseBasicParsing -OutFile best\ara.traineddata https://github.com/tesseract-ocr/tessdata_best/raw/main/ara.traineddata
           Invoke-WebRequest -UseBasicParsing -OutFile tess\LICENSE https://raw.githubusercontent.com/tesseract-ocr/tesseract/main/LICENSE
           & .\tess\tesseract.exe --version
           & .\tess\tesseract.exe --list-langs --tessdata-dir tess\tessdata
@@ -45,8 +48,11 @@ jobs:
           $fmt = New-Object Drawing.StringFormat ([Drawing.StringFormatFlags]::DirectionRightToLeft)
           $g.DrawString('الموضوع: طلب صرف مستحقات مالية', (New-Object Drawing.Font 'Arial', 28), [Drawing.Brushes]::Black, (New-Object Drawing.RectangleF 10, 40, 880, 80), $fmt)
           $bmp.Save("$PWD\t.png"); $g.Dispose(); $bmp.Dispose()
-          $out = & .\tess\tesseract.exe t.png stdout -l ara --tessdata-dir tess\tessdata
-          "OCR: $out"
+          & .\tess\tesseract.exe t.png fast -l ara --tessdata-dir tess\tessdata
+          & .\tess\tesseract.exe t.png best -l ara --tessdata-dir best
+          $fast = (Get-Content -Encoding utf8 fast.txt -Raw).Trim(); $bst = (Get-Content -Encoding utf8 best.txt -Raw).Trim()
+          "fast: {0} chars, best: {1} chars" -f $fast.Length, $bst.Length
+          if (-not $fast.Contains('مستحقات')) { throw "Arabic OCR check failed: [$fast]" }
           "{0:N1} MB" -f ((Get-ChildItem -Recurse tess | Measure-Object Length -Sum).Sum / 1MB)
       - uses: actions/upload-artifact@v4
         with:

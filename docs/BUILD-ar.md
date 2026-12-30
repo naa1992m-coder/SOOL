@@ -41,7 +41,7 @@ sudo apt-get install -y nsis mingw-w64 cmake unzip git python3-pip
    ```
 4. **Tesseract (اختياري، لاستخراج النص من الصور):**
    - انسخ من جهاز ويندوز ثبّت عليه Tesseract (إصدار UB Mannheim) الملف `tesseract.exe` وكل ملفات `*.dll` من `C:\Program Files\Tesseract-OCR` إلى مجلد واحد.
-   - ضع في مجلد `tessdata` داخله الملفات `ara.traineddata` و`eng.traineddata` و`osd.traineddata` من مستودع `tesseract-ocr/tessdata_best`.
+   - ضع في مجلد `tessdata` داخله الملفات `ara.traineddata` و`eng.traineddata` و`osd.traineddata` من مستودع `tesseract-ocr/tessdata_fast`.
    - إن لم تفعل هذه الخطوة يعتمد التطبيق على محرك ويندوز للتعرف على النص.
 5. **إنشاء ملف التثبيت:**
    ```bash
