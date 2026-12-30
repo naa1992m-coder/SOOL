@@ -94,6 +94,8 @@ def main():
         for f in sorted(d.iterdir()):
             r = call("POST", "/import/upload?name=" + urllib.request.quote(f.name), raw=f.read_bytes())
             check(f"import {f.suffix}", r.get("id") and r.get("chars", 0) > 10, r)
+            if f.suffix == ".pdf":
+                pdf_import = r
         r = call("POST", "/import/upload?name=" + urllib.request.quote("عقد التوريد.docx"), raw=(d / "عقد التوريد.docx").read_bytes())
         check("duplicate detection", r.get("duplicate"), r)
         job = call("POST", "/import/folder", {"path": str(d), "recursive": True})
@@ -107,7 +109,11 @@ def main():
     hits = call("GET", "/items?q=" + urllib.request.quote("العقد"))
     check("arabic search with prefix/normalisation", any("عقد" in h["title"] for h in hits), hits)
     hits = call("GET", "/items?q=" + urllib.request.quote("رمضان"))
-    check("search pdf content", any("تعميم" in h["title"] for h in hits), hits)
+    ok_pdf = any("تعميم" in h["title"] for h in hits)
+    if not ok_pdf:
+        it_ = call("GET", "/items/%d" % pdf_import["id"])
+        print("   pdf import:", pdf_import, "| stored text:", repr((it_.get("content") or it_.get("text") or str(it_))[:300]))
+    check("search pdf content", ok_pdf, hits)
 
     call("POST", "/facts", {"text": "اسم مدير الإدارة هو أ. سعد العتيبي"})
     check("facts", len(call("GET", "/facts")) >= 1)
