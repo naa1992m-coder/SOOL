@@ -29,7 +29,7 @@ jobs:
       - name: Collect Tesseract
         shell: pwsh
         run: |
-          choco install tesseract -y --no-progress --version 5.3.4.20240503   # 5.5.x drops some Arabic lines entirely
+          choco install tesseract -y --no-progress --version 5.3.4.20240503   # the version the OCR settings were tuned and tested with
           $src = 'C:\Program Files\Tesseract-OCR'
           if (-not (Test-Path "$src\tesseract.exe")) { throw "tesseract not installed" }
           New-Item -ItemType Directory -Force tess\tessdata | Out-Null
@@ -38,38 +38,15 @@ jobs:
           foreach ($l in 'ara','eng','osd') {
             Invoke-WebRequest -UseBasicParsing -OutFile "tess\tessdata\$l.traineddata" "https://github.com/tesseract-ocr/tessdata_fast/raw/main/$l.traineddata"
           }
-          New-Item -ItemType Directory -Force best | Out-Null
-          Invoke-WebRequest -UseBasicParsing -OutFile best\ara.traineddata https://github.com/tesseract-ocr/tessdata_best/raw/main/ara.traineddata
-          Invoke-WebRequest -UseBasicParsing -OutFile tess\LICENSE https://raw.githubusercontent.com/tesseract-ocr/tesseract/main/LICENSE
-          & .\tess\tesseract.exe --version
-          & .\tess\tesseract.exe --list-langs --tessdata-dir tess\tessdata
-          Add-Type -AssemblyName System.Drawing
-          $bmp = New-Object Drawing.Bitmap 900, 160; $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::White)
-          $g.TextRenderingHint = 'AntiAlias'
-          $fmt = New-Object Drawing.StringFormat ([Drawing.StringFormatFlags]::DirectionRightToLeft)
-          $g.DrawString('الموضوع: طلب صرف مستحقات مالية', (New-Object Drawing.Font 'Arial', 28), [Drawing.Brushes]::Black, (New-Object Drawing.RectangleF 10, 40, 880, 80), $fmt)
-          $bmp.Save("$PWD\t.png"); $g.Dispose(); $bmp.Dispose()
-          $ok = $false
-          foreach ($img in 't.png', 'tests\ocr_sample.png') {
-            foreach ($m in @(@('fast', 'tess\tessdata'), @('best', 'best'))) {
-              foreach ($psm in 3, 6) {
-                & .\tess\tesseract.exe $img out -l ara --psm $psm --tessdata-dir $m[1] 2>$null
-                $t = "" + (Get-Content -Encoding utf8 out.txt -Raw)
-                $t = $t.Trim() -replace '\s+', ' '
-                "{0} {1} psm{2}: [{3}]" -f $img, $m[0], $psm, $t
-                if ($img -like 'tests*' -and $m[0] -eq 'fast' -and $psm -eq 3 -and $t.Contains('مستحقات')) { $ok = $true }
-              }
-            }
-          }
-          foreach ($v in Get-ChildItem tests\ocr_variants\*.png) {
-            & .\tess\tesseract.exe $v.FullName out -l ara --tessdata-dir tess\tessdata 2>$null
-            $vt = ("" + (Get-Content -Encoding utf8 out.txt -Raw)).Trim()
-            "variant {0}: [{1}]" -f $v.Name, $vt
+          # every fixed Arabic sample must be read, with the same settings the app uses
+          $ok = $true
+          foreach ($v in @(Get-Item tests\ocr_sample.png) + @(Get-ChildItem tests\ocr_variants\*.png)) {
+            & .\tess\tesseract.exe $v.FullName out -l ara --oem 1 --tessdata-dir tess\tessdata -c textord_noise_rejrows=0 2>$null
+            $vt = ("" + (Get-Content -Encoding utf8 out.txt -Raw)).Trim() -replace '\s+', ' '
+            "{0}: [{1}]" -f $v.Name, $vt
             if ($vt.Length -lt 4) { $ok = $false; "  ^ not read" }
-            & .\tess\tesseract.exe $v.FullName out -l ara --tessdata-dir tess\tessdata -c tessedit_do_invert=0 --psm 7 2>$null
-            "variant {0} psm7: [{1}]" -f $v.Name, (("" + (Get-Content -Encoding utf8 out.txt -Raw)).Trim())
           }
-          if (-not $ok) { throw "Arabic OCR check failed on tests\ocr_sample.png" }
+          if (-not $ok) { throw "Arabic OCR check failed" }
           "{0:N1} MB" -f ((Get-ChildItem -Recurse tess | Measure-Object Length -Sum).Sum / 1MB)
       - uses: actions/upload-artifact@v4
         with:

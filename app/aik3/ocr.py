@@ -140,7 +140,9 @@ def _tesseract(png: bytes, langs: str = "ara+eng", psm: int = 3) -> tuple[str, f
         raise RuntimeError("محرك التعرف على النص المرفق غير موجود في هذه النسخة.")
     config.SCANS_DIR.mkdir(parents=True, exist_ok=True)
     base = config.SCANS_DIR / ("tess-%d" % threading.get_ident())
-    cmd = [str(exe), "stdin", _short(config.SCANS_DIR) + os.sep + base.name, "-l", langs, "--psm", str(psm), "--oem", "1"]
+    cmd = [str(exe), "stdin", _short(config.SCANS_DIR) + os.sep + base.name, "-l", langs, "--psm", str(psm), "--oem", "1",
+           # the row noise filter throws away short Arabic lines rich in dots (ت ث ق ف ن...) as specks
+           "-c", "textord_noise_rejrows=0"]
     if data:
         cmd += ["--tessdata-dir", _short(data)]
     cmd += ["txt", "tsv"]
