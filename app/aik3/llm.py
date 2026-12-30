@@ -109,10 +109,27 @@ def _wait_ready() -> None:
             body = r.read()
             if r.status == 200 and b"ok" in body:
                 _state["status"] = "ready"
+                warm()
                 return
         except OSError:
             pass
         time.sleep(0.5)
+
+
+def warm() -> None:
+    """Read the assistant's fixed instructions once now, so the first real question starts answering at once
+    (the engine keeps them cached and every later request with the same beginning skips re-reading them)."""
+    def run():
+        try:
+            from . import assistant
+            msgs = [{"role": "system", "content": assistant.system_prompt()}, {"role": "user", "content": "."}]
+            c = http.client.HTTPConnection("127.0.0.1", _state["port"], timeout=120)
+            c.request("POST", "/v1/chat/completions", json.dumps(_payload(msgs, 1, 0)), {"Content-Type": "application/json"})
+            c.getresponse().read()
+            c.close()
+        except Exception:
+            pass
+    threading.Thread(target=run, daemon=True).start()
 
 
 def stop() -> None:
@@ -191,6 +208,13 @@ def stream(messages: list[dict], max_tokens: int = 2048, temperature: float | No
     r = c.getresponse()
     if r.status != 200:
         raise RuntimeError("خطأ من محرك النموذج: %s" % r.read()[:300].decode("utf-8", "replace"))
+    try:
+        yield from _read_stream(r)
+    finally:
+        c.close()          # stopping early closes the connection; the engine then stops generating
+
+
+def _read_stream(r):
     in_think = False
     while True:
         line = r.readline()

@@ -1048,9 +1048,18 @@ def api_chat_send(h, cid):
             h.sse("done", {"id": mid, "verify": {"ok": True, "checked": 0, "unverified": [], "no_source": True}})
             return
         full = []
-        for piece in llm.stream(msgs, max_tokens=int(d.get("max_tokens", 2048)), temperature=0.1 if strict else None):
-            full.append(piece)
-            h.sse("token", {"t": piece})
+        gen = llm.stream(msgs, max_tokens=int(d.get("max_tokens", 2048)), temperature=0.1 if strict else None)
+        try:
+            for piece in gen:
+                full.append(piece)
+                h.sse("token", {"t": piece})
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # the user pressed «stop» (or closed the window): keep what was written so far
+            gen.close()
+            partial = "".join(full).strip()
+            if partial:
+                db.add_message(cid, "assistant", partial, {"stopped": True, "sources": [{"id": s["id"], "title": s["title"]} for s in sources]})
+            return
         answer = "".join(full).strip()
         allowed = [s["text"] for s in sources] + [query, assistant.org_block(), "\n".join(f["text"] for f in db.list_facts()),
                    "\n".join(m["content"] for m in db.chat_messages(cid)[-8:] if m["role"] == "user"),

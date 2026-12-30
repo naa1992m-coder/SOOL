@@ -32,12 +32,16 @@ const GET = p => api("GET", p), POST = (p, b) => api("POST", p, b ?? {}), PUT = 
 
 /* Server-sent events over POST. handlers: {token, meta, status, done, error} */
 async function stream(path, body, handlers) {
-  const r = await fetch("/api" + path, { method: "POST", headers: { "X-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  let r;
+  try { r = await fetch("/api" + path, { method: "POST", headers: { "X-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify(body), signal: handlers.signal }); }
+  catch (e) { if (e.name === "AbortError") return; throw e; }
   if (r.status === 423) { showLock(); throw new Error("التطبيق مقفل"); }
   if (!r.ok) { let e = {}; try { e = await r.json(); } catch {} throw new Error(e.error || "تعذر الاتصال"); }
   const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
   for (;;) {
-    const { value, done } = await reader.read();
+    let chunk;
+    try { chunk = await reader.read(); } catch (e) { if (e.name === "AbortError") return; throw e; }
+    const { value, done } = chunk;
     if (done) break;
     buf += dec.decode(value, { stream: true });
     let idx;
@@ -53,6 +57,22 @@ async function stream(path, body, handlers) {
       else if (handlers[ev]) handlers[ev](payload);
     }
   }
+}
+
+/* Redraw streamed text at most once per frame, and follow the bottom only if the reader is already there. */
+function liveView(scroller) {
+  let pending = null;
+  return (el, html) => {
+    pending = [el, html];
+    if (liveView.raf) return;
+    liveView.raf = requestAnimationFrame(() => {
+      liveView.raf = 0;
+      const [e, hh] = pending;
+      const stick = scroller ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80 : false;
+      e.innerHTML = hh;
+      if (stick) scroller.scrollTop = scroller.scrollHeight;
+    });
+  };
 }
 
 function toast(msg, kind = "") {
@@ -171,7 +191,7 @@ const PAGES = {
   settings: { t: "الإعدادات", s: "بيانات الجهة، النموذج، المسح والنسخ الاحتياطي", i: "gear" },
 };
 function buildNav() {
-  $("#nav").innerHTML = Object.entries(PAGES).map(([k, p]) => p ? `<a href="#${k}" data-page="${k}">${icon(p.i)}<span>${p.t}</span></a>` : `<div class="sep"></div>`).join("");
+  $("#nav").innerHTML = Object.entries(PAGES).map(([k, p]) => p ? `<a href="#${k}" data-page="${k}" title="${p.t}">${icon(p.i)}<span>${p.t}</span></a>` : `<div class="sep"></div>`).join("");
 }
 function go(page, arg) { location.hash = page + (arg ? "/" + encodeURIComponent(arg) : ""); }
 async function route() {
@@ -185,7 +205,11 @@ async function route() {
   try { await VIEWS[p](view, arg ? decodeURIComponent(arg) : undefined); }
   catch (e) { view.innerHTML = `<div class="card empty">${esc(e.message)}</div>`; }
 }
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => { document.body.classList.remove("nav-open"); route(); });
+document.addEventListener("click", e => {
+  if (e.target.closest("#menu-btn")) document.body.classList.toggle("nav-open");
+  else if (e.target.closest("#nav-scrim")) document.body.classList.remove("nav-open");
+});
 
 /* ------------------------------------------------------------ engine status */
 async function refreshStatus() {
@@ -400,6 +424,16 @@ VIEWS.chat = async view => {
       <button class="btn" data-a="fix" title="صحّح الرد ليتعلم المساعد الإجابة الصحيحة">✎ تصحيح</button></div>`);
     el.append(acts);
     $$("[data-a]", acts).forEach(b => b.onclick = () => msgAction(b, b.dataset.a, content, el));
+    // quick follow-ups on the latest answer only: refine it without typing
+    $$(".followups", msgsEl).forEach(x => x.remove());
+    if (!meta.no_source && content.length > 40) {
+      const FU = [["أقصر", "اختصر ردك السابق مع الإبقاء على كل المعلومات المهمة."], ["أكثر رسمية", "أعد صياغة ردك السابق بلغة رسمية إدارية سليمة."],
+        ["صياغة عسكرية", "أعد صياغة ردك السابق بأسلوب المراسلات العسكرية: موجز ومباشر."], ["نقاط مرتبة", "حوّل ردك السابق إلى نقاط مرتبة ومختصرة."],
+        ["أكمل", "أكمل من حيث توقفت."]];
+      const fu = h(`<div class="followups">${FU.map(([l], i) => `<button class="chip" data-f="${i}">${l}</button>`).join("")}</div>`);
+      $$("[data-f]", fu).forEach(b => b.onclick = () => { input.value = FU[+b.dataset.f][1]; send({ use_library: false, strict: false }); });
+      el.append(fu);
+    }
   }
   async function msgAction(btn, a, content, el) {
     if (a === "speak") return speak(content);
@@ -434,27 +468,44 @@ VIEWS.chat = async view => {
       addMsg(m.role, m.content, meta);
     }
   }
-  async function send() {
-    const text = input.value.trim(); if (!text) return;
-    if (!state.chatId) { state.chatId = (await POST("/chats")).id; }
+  let busyChat = false;
+  async function send(over) {
+    over = over && over.constructor === Object ? over : {};
+    const text = input.value.trim(); if (!text || busyChat) return;
+    busyChat = true;
+    if (!state.chatId) { try { state.chatId = (await POST("/chats")).id; } catch (e) { busyChat = false; return toast(e.message, "err"); } }
     if (msgsEl.querySelector(".empty")) msgsEl.innerHTML = "";
     input.value = ""; addMsg("user", text);
     const el = h(`<div class="msg assistant"><div class="bubble"><span class="spin"></span> <span class="muted small">يفكر…</span></div></div>`);
     msgsEl.append(el); msgsEl.scrollTop = msgsEl.scrollHeight;
-    let acc = "", meta = {}; const bubble = $(".bubble", el);
-    $("#chat-send").disabled = true;
+    let acc = "", meta = {}, finished = false; const bubble = $(".bubble", el);
+    const draw = liveView(msgsEl), sendBtn = $("#chat-send"), ctl = new AbortController();
+    window._chatStop = () => ctl.abort();
+    const idle = sendBtn.innerHTML;
+    sendBtn.innerHTML = `${icon("x")} إيقاف`; sendBtn.title = "إيقاف الرد (Esc)"; sendBtn.classList.add("danger"); sendBtn.onclick = () => ctl.abort();
+    const t0 = performance.now(); let firstAt = 0;
     try {
-      await stream(`/chats/${state.chatId}/send`, { text, use_library: $("#use-lib").checked, strict: $("#strict").checked }, {
+      await stream(`/chats/${state.chatId}/send`, { text, use_library: over.use_library ?? $("#use-lib").checked, strict: over.strict ?? $("#strict").checked }, {
+        signal: ctl.signal,
         meta: m => { meta.sources = m.sources; },
         status: s => { bubble.innerHTML = (acc ? md(acc) : "") + `<div class="muted small"><span class="spin"></span> ${esc(s.t)}</div>`; },
-        token: t => { acc += t.t; bubble.innerHTML = md(acc); msgsEl.scrollTop = msgsEl.scrollHeight; },
-        done: d => { if (d.file) meta.file = d.file; if (d.file_error) meta.file_error = d.file_error; if (d.verify) meta.verify = d.verify; if (d.files) meta.files = d.files; bubble.innerHTML = md(acc); decorate(el, acc, meta); },
-        error: e => { bubble.innerHTML = `<span style="color:var(--danger)">${esc(e)}</span>`; },
+        token: t => { if (!firstAt) firstAt = performance.now(); acc += t.t; draw(bubble, md(acc)); },
+        done: d => { finished = true; if (d.file) meta.file = d.file; if (d.file_error) meta.file_error = d.file_error; if (d.verify) meta.verify = d.verify; if (d.files) meta.files = d.files; cancelAnimationFrame(liveView.raf); liveView.raf = 0; bubble.innerHTML = md(acc); decorate(el, acc, meta); },
+        error: e => { finished = true; bubble.innerHTML = `<span style="color:var(--danger)">${esc(e)}</span>`; },
       });
-    } catch (e) { bubble.innerHTML = `<span style="color:var(--danger)">${esc(e.message)}</span>`; }
-    $("#chat-send").disabled = false; msgsEl.scrollTop = msgsEl.scrollHeight; loadList();
+    } catch (e) { finished = true; bubble.innerHTML = `<span style="color:var(--danger)">${esc(e.message)}</span>`; }
+    if (!finished) {             // stopped by the user: keep the partial answer
+      cancelAnimationFrame(liveView.raf); liveView.raf = 0;
+      bubble.innerHTML = acc ? md(acc) + `<div class="muted small">— أُوقف الرد</div>` : `<span class="muted small">أُوقف الرد.</span>`;
+      if (acc) decorate(el, acc, meta);
+    }
+    if (firstAt) el.title = `أول كلمة بعد ${((firstAt - t0) / 1000).toFixed(1)} ث`;
+    sendBtn.innerHTML = idle; sendBtn.title = ""; sendBtn.classList.remove("danger"); sendBtn.onclick = send;
+    busyChat = false; window._chatStop = null;
+    loadList();
   }
   $("#chat-send").onclick = send;
+  if (!window._escBound) { window._escBound = true; document.addEventListener("keydown", e => { if (e.key === "Escape" && window._chatStop) window._chatStop(); }); }
   input.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
   $("#new-chat").onclick = async () => { state.chatId = null; await loadList(); welcome(); input.focus(); };
   await loadList(); await openChat(state.chatId);

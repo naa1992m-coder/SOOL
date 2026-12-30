@@ -123,8 +123,10 @@ def detect_intent(text: str) -> str | None:
 # ------------------------------------------------------------------ chat
 def build_chat(chat_id: int, user_text: str, use_library: bool = True, item_ids: list[int] | None = None,
                intent: str | None = None, strict: bool = False):
+    """The system message is identical on every turn (so the engine reuses its cached reading of it);
+    everything that depends on the question goes into the last user message."""
     sources = db.retrieve_context(user_text, item_ids=item_ids) if (use_library or item_ids) else []
-    extra = STRICT_RULES if (strict and sources) else ""
+    extra = ""
     if intent == "word":
         extra += "\nالمستخدم يريد مستندًا: اكتب المحتوى كاملًا ومنظمًا بعناوين (#) وبنود (-) جاهزًا للحفظ في ملف وورد، دون مقدمات."
     elif intent == "pptx":
@@ -135,13 +137,22 @@ def build_chat(chat_id: int, user_text: str, use_library: bool = True, item_ids:
     if examples:
         extra += "\n\nمثال معتمد سابقًا من المستخدم على الأسلوب المفضل:\nالطلب: %s\nالرد: %s" % (
             examples[0]["instruction"][:600], examples[0]["output"][:1500])
-    msgs = [{"role": "system", "content": system_prompt(extra)}]
+    msgs = [{"role": "system", "content": system_prompt()}]
     history = db.chat_messages(chat_id)[-10:]
+    if history and history[-1]["role"] == "user":
+        history = history[:-1]          # the current question (just stored) is added below with its context
     for m in history:
         if m["role"] in ("user", "assistant"):
             msgs.append({"role": m["role"], "content": m["content"][:4000]})
+    parts = []
     ctx = _context_block(sources)
-    content = (ctx + "\n\n---\nسؤال/طلب المستخدم:\n" + user_text) if ctx else user_text
+    if ctx:
+        parts.append(ctx)
+        if strict:
+            parts.append(STRICT_RULES)
+    if extra.strip():
+        parts.append("تعليمات لهذا الطلب:" + extra)
+    content = ("\n\n".join(parts) + "\n\n---\nسؤال/طلب المستخدم:\n" + user_text) if parts else user_text
     msgs.append({"role": "user", "content": content})
     return msgs, sources
 
