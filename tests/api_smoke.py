@@ -429,6 +429,12 @@ def main():
         oc = call("POST", "/ocr/text?name=" + urllib.request.quote("خطاب.jpg"), raw=ib.getvalue())
         txt = oc.get("text", "")
         check("ocr arabic text", "مستحقات" in txt and "1446/77" in txt and oc.get("engine") == "tesseract", oc)
+        # a scanned A4 page with little text on it (mostly white paper)
+        import pymupdf as _pmx
+        spdf = _pmx.open(); spg = spdf.new_page()
+        spg.insert_image(_pmx.Rect(40, 40, 560, 167), stream=ib.getvalue())
+        oc2 = call("POST", "/ocr/text?name=" + urllib.request.quote("صفحة ممسوحة.pdf"), raw=spdf.tobytes())
+        check("ocr scanned pdf page", "مستحقات" in oc2.get("text", "") and "1446/77" in oc2.get("text", ""), oc2)
     else:
         check("ocr engine bundled", sys.platform != "win32", os_)
     check("ocr rejects other files", "error" in call("POST", "/ocr/text?name=a.exe", raw=b"MZ" * 50))

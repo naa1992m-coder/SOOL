@@ -106,7 +106,7 @@ def prepare(img, binarize: bool = False, denoise: bool = False):
     elif longest > 7000:
         f = 7000 / longest
         g = g.resize((int(w * f), int(h * f)), resample=Image.LANCZOS)
-    g = ImageOps.autocontrast(g, cutoff=1)
+    g = ImageOps.autocontrast(g, cutoff=(0, 1))   # never clip the dark end: on a sparse page it lands in the paper
     if binarize:
         hist = g.histogram()
         total = sum(hist)
@@ -200,10 +200,17 @@ def ocr_image(img, engine: str = "auto", langs: str = "ara+eng", binarize: bool 
         try:
             if eng == "tesseract":
                 raw, conf = _tesseract(_png(prepped), langs)
-                if conf < 80:                       # speckled scan? try a denoised pass, keep the more confident
-                    raw2, conf2 = _tesseract(_png(prepare(img, binarize, denoise=True)), langs)
-                    if conf2 > conf:
-                        raw, conf = raw2, conf2
+                if conf < 88:
+                    # unsure: the page-layout pass can drop whole lines of small print, and speckles hurt it,
+                    # so also read it as one uniform block, and denoised; keep the result with the most
+                    # confidently read words
+                    def score(t, c):
+                        return c * len(t.split())
+                    best = score(raw, conf)
+                    for args in ((prepped, 6), (prepare(img, binarize, denoise=True), 3)):
+                        raw2, conf2 = _tesseract(_png(args[0]), langs, args[1])
+                        if score(raw2, conf2) > best and conf2 >= conf - 12:
+                            raw, conf, best = raw2, conf2, score(raw2, conf2)
                 text = clean_text(raw)
             else:
                 if not config.IS_WINDOWS:

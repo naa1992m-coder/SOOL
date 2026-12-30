@@ -13,6 +13,8 @@ import uuid
 from pathlib import Path
 
 from . import config, db, ocr, winsys
+
+_ocr_mod = ocr
 from .textnorm import fix_visual_arabic
 
 TEXT_EXT = {".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".log", ".ini", ".html", ".htm", ".rtf"}
@@ -34,6 +36,7 @@ def sha256_file(path: Path) -> str:
 
 # ------------------------------------------------------------------ extractors
 def _pdf_text(path: Path, ocr: bool = True) -> tuple[str, dict]:
+    use_ocr, ocr = ocr, _ocr_mod
     import pymupdf
     info = {"pages": 0, "ocr_pages": 0}
     parts = []
@@ -42,7 +45,7 @@ def _pdf_text(path: Path, ocr: bool = True) -> tuple[str, dict]:
         info["pages"] = doc.page_count
         for i, page in enumerate(doc):
             t = fix_visual_arabic(page.get_text("text", sort=True)).strip()
-            if len(t) < 20 and ocr:
+            if len(t) < 20 and use_ocr:
                 need_ocr.append(i)
                 parts.append("")
             else:
