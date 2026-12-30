@@ -73,7 +73,11 @@ _PRES = re.compile(r"[\uFB50-\uFDFF\uFE70-\uFEFF]")
 _AR_CH = "\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF"
 _LAM_GLYPH = re.compile(r"(?<=[%s])(?:\u01C4|D\u017D)|(?:\u01C4|D\u017D)(?=[%s])" % (_AR_CH, _AR_CH))
 _LAMALEF_GLYPH = re.compile(r"(?<=[%s])\u01C2|\u01C2(?=[%s])" % (_AR_CH, _AR_CH))
-_AR_RUN = re.compile(r"[\u0621-\u064A\u064B-\u065F\u0670]+")
+_AR_RUN = re.compile(r"[\u0621-\u064A\u064B-\u065F\u0670\uE001-\uE004]+")
+# lam-alef ligatures are one glyph in logical order: keep them whole while word letters are reversed
+_LAMALEF = {"\uFEF5": "\uE001", "\uFEF6": "\uE001", "\uFEF7": "\uE002", "\uFEF8": "\uE002",
+            "\uFEF9": "\uE003", "\uFEFA": "\uE003", "\uFEFB": "\uE004", "\uFEFC": "\uE004"}
+_LAMALEF_OUT = {"\uE001": "لآ", "\uE002": "لأ", "\uE003": "لإ", "\uE004": "لا"}
 _AR_WORD = re.compile(r"[\u0621-\u064A]{2,}")
 
 
@@ -91,21 +95,25 @@ def _reversed_letters_score(text: str) -> tuple[int, int]:
 
 def fix_visual_arabic(text: str) -> str:
     """PDFs often store Arabic in visual order: as reversed presentation forms (words in reverse order),
-    or as plain letters reversed inside each word. Convert such text back to logical order."""
+    or with the letters of each word reversed (also after the presentation forms are normalised).
+    Convert such text back to logical order."""
     if not text:
         return text
     text = _LAM_GLYPH.sub("ل", text)
+    if _PRES.search(text):
+        out = []
+        for line in text.split("\n"):
+            letters = [c for c in line if not c.isspace()]
+            if letters and len(_PRES.findall(line)) / len(letters) > 0.3:
+                # glyphs are kept per word but the words come out in visual (left-to-right) order
+                line = "".join(_LAMALEF.get(c, c) for c in line)
+                line = " ".join(reversed(_LAM_GLYPH.sub("ل", unicodedata.normalize("NFKC", line)).split()))
+            out.append(line)
+        text = "\n".join(out)
     bad, good = _reversed_letters_score(text)
     if bad >= 2 and bad > 2 * good:
         text = _LAMALEF_GLYPH.sub("ال", text)          # stored backwards: reversed below
         text = _AR_RUN.sub(lambda m: m.group(0)[::-1], text)
-    if not _PRES.search(text):
-        return text
-    out = []
-    for line in text.split("\n"):
-        letters = [c for c in line if not c.isspace()]
-        if letters and len(_PRES.findall(line)) / len(letters) > 0.3:
-            # glyphs are kept per word but the words come out in visual (left-to-right) order
-            line = " ".join(reversed(unicodedata.normalize("NFKC", line).split()))
-        out.append(line)
-    return "\n".join(out)
+    for k, v in _LAMALEF_OUT.items():
+        text = text.replace(k, v)
+    return text

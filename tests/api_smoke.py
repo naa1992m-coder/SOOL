@@ -86,6 +86,15 @@ def main():
         if call("GET", "/status")["engine"]["status"] != "starting":
             break
         time.sleep(1)
+    # ---- visual-order Arabic from PDF text layers (no server needed)
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+    from aik3.textnorm import fix_visual_arabic
+    want = "تعميم بشأن مواعيد الدوام الرسمي خلال شهر رمضان من الساعة العاشرة"
+    for label, raw in (("letters reversed per word", "ميمعت نأشب ديعاوم ماودلا يمسرلا لالخ رهش ناضمر نم ةعاسلا ةرشاعلا"),
+                       ("ligature glyph chars", "ميمعت نأشب ديعاوم ماود\u01c4ا يمسرD\u017dا ل\u01c2خ رهش ناضمر نم ةعاسلا ةرشاعلا"),
+                       ("mirrored presentation forms", "ﺓﺮﺷﺎﻌﻟﺍ ﺔﻋﺎﺴﻟﺍ ﻦﻣ ﻥﺎﻀﻣﺭ ﺮﻬﺷ ﻝﻼﺧ ﻲﻤﺳﺮﻟﺍ ﻡﺍﻭﺪﻟﺍ ﺪﻴﻋﺍﻮﻣ ﻥﺄﺸﺑ ﻢﻴﻤﻌﺗ")):
+        check("pdf arabic: " + label, fix_visual_arabic(raw) == want, fix_visual_arabic(raw))
+    check("pdf arabic: normal text untouched", all(fix_visual_arabic(t) == t for t in (want, "لا إله إلا الله", "قال لا", "Hello DŽ")))
     check("engine ready", call("GET", "/status")["engine"]["status"] == "ready", call("GET", "/status"))
 
     with tempfile.TemporaryDirectory() as td:
