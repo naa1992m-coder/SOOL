@@ -69,9 +69,37 @@ def fts_query(text: str, mode: str = "or") -> str:
 _PRES = re.compile(r"[\uFB50-\uFDFF\uFE70-\uFEFF]")
 
 
+# some PDF fonts emit U+01C4 «Ǆ» (or, after NFKC, "DŽ") for the «ل» of a lam ligature, and U+01C2 «ǂ» for «لا»
+_AR_CH = "\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF"
+_LAM_GLYPH = re.compile(r"(?<=[%s])(?:\u01C4|D\u017D)|(?:\u01C4|D\u017D)(?=[%s])" % (_AR_CH, _AR_CH))
+_LAMALEF_GLYPH = re.compile(r"(?<=[%s])\u01C2|\u01C2(?=[%s])" % (_AR_CH, _AR_CH))
+_AR_RUN = re.compile(r"[\u0621-\u064A\u064B-\u065F\u0670]+")
+_AR_WORD = re.compile(r"[\u0621-\u064A]{2,}")
+
+
+def _reversed_letters_score(text: str) -> tuple[int, int]:
+    """(signs of letters stored backwards, signs of normal order) over Arabic words.
+    Backwards: a word starting with ة/ى or ending with «لا» (a reversed «ال»); normal: the opposite."""
+    bad = good = 0
+    for w in _AR_WORD.findall(text):
+        if w[0] in "ةى" or (len(w) > 3 and w.endswith("لا")):
+            bad += 1
+        if w[-1] in "ةى" or (len(w) > 3 and w.startswith("ال")):
+            good += 1
+    return bad, good
+
+
 def fix_visual_arabic(text: str) -> str:
-    """PDFs often store Arabic as reversed presentation forms; convert lines back to logical text."""
-    if not text or not _PRES.search(text):
+    """PDFs often store Arabic in visual order: as reversed presentation forms (words in reverse order),
+    or as plain letters reversed inside each word. Convert such text back to logical order."""
+    if not text:
+        return text
+    text = _LAM_GLYPH.sub("ل", text)
+    bad, good = _reversed_letters_score(text)
+    if bad >= 2 and bad > 2 * good:
+        text = _LAMALEF_GLYPH.sub("ال", text)          # stored backwards: reversed below
+        text = _AR_RUN.sub(lambda m: m.group(0)[::-1], text)
+    if not _PRES.search(text):
         return text
     out = []
     for line in text.split("\n"):
