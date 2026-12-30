@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import (assistant, backup, briefing, config, db, device_index, forms, imaging, ingest, llm, models, office,
-               netguard, organize, recognize, security, verify, voice, winsys)
+               netguard, ocr, organize, recognize, reports, security, transfer, verify, voice, winsys)
 
 TOKEN = secrets.token_urlsafe(24)
 LAST_PING = [time.time()]
@@ -140,8 +140,11 @@ class Handler(BaseHTTPRequestHandler):
                 sub = path[4:]
                 if netguard.STATE["blocked"] and sub not in ("/status", "/ping", "/quit", "/network/status", "/network/check"):
                     raise ApiError("التطبيق متوقف لأن الجهاز متصل بالشبكة. افصل الشبكة ليعود للعمل تلقائيًا.", 451)
-                if security.STATE["locked"] and sub not in ("/status", "/unlock", "/ping", "/quit"):
+                if security.STATE["locked"] and sub not in ("/status", "/unlock", "/ping", "/quit", "/users/login"):
                     raise ApiError("التطبيق مقفل. أدخل الرمز للمتابعة.", 423)
+                denied = security.permission_error(method, sub)
+                if denied:
+                    raise ApiError(denied, 403)
                 if sub not in ("/status", "/ping") and not sub.startswith("/jobs/") and not sub.startswith("/device/status"):
                     security.touch()
                 for m, pat, fn in ROUTES:
@@ -166,6 +169,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.json({"error": "خطأ داخلي: %s" % e}, 500)
             except Exception:
                 pass
+        finally:
+            # never leave a write transaction open on this thread's connection (it would lock the database)
+            c = getattr(db._local, "conn", None)
+            if c is not None and c.in_transaction:
+                try:
+                    c.rollback()
+                except Exception:
+                    pass
 
     def _index(self):
         html = (config.WEB_DIR / "index.html").read_text("utf-8")
@@ -202,6 +213,7 @@ def api_status(h):
             "output_dir": str(config.OUTPUT_DIR), "data_dir": str(config.DATA_DIR), "sd": imaging.sd_available(),
             "copyright": config.COPYRIGHT, "org_logo": _org_logo_info(), "org_logo2": _org_logo_info(config.ORG_LOGO2),
             "locked": security.STATE["locked"], "has_pin": security.has_pin(), "restore_pending": backup.pending(),
+            "user": security.STATE.get("user"), "role": security.role(), "incoming": transfer.incoming(),
             "portable": config.PORTABLE, "voice": voice.status()["available"], "network": netguard.status()}
 
 
@@ -244,9 +256,38 @@ def api_logo_delete(h, second=""):
 # ====================================================================== confidentiality (السرية)
 @route("POST", "/unlock")
 def api_unlock(h):
-    ok = security.unlock(h.body_json().get("pin", ""))
+    d = h.body_json()
+    ok = security.unlock(d.get("pin", ""), d.get("user_id"))
     if not ok:
         raise ApiError("الرمز غير صحيح.", 403)
+    return {"ok": True}
+
+
+@route("GET", "/users/login")
+def api_users_login(h):
+    return security.login_list()
+
+
+@route("GET", "/users")
+def api_users(h):
+    return {"users": security.users(), "roles": security.ROLES}
+
+
+@route("POST", "/users")
+def api_users_add(h):
+    d = h.body_json()
+    return security.add_user(d.get("name", ""), d.get("role", "editor"), d.get("pin", ""))
+
+
+@route("PUT", r"/users/(\d+)")
+def api_users_update(h, uid):
+    d = h.body_json()
+    return security.update_user(int(uid), d.get("name"), d.get("role"), d.get("pin") or None, d.get("active"))
+
+
+@route("DELETE", r"/users/(\d+)")
+def api_users_delete(h, uid):
+    security.delete_user(int(uid))
     return {"ok": True}
 
 
@@ -649,6 +690,8 @@ def api_settings(h):
 @route("POST", "/settings")
 def api_settings_save(h):
     data = h.body_json()
+    if security.role() != "admin" and set(data) & security.ADMIN_SETTINGS:
+        raise ApiError("تغيير إعدادات الأمان للمسؤول فقط.", 403)
     allowed = set(__import__("aik3.seed", fromlist=["x"]).DEFAULT_SETTINGS)
     restart = False
     for k, v in data.items():
@@ -841,6 +884,35 @@ def api_ocr_langs(h):
 @route("POST", "/ocr/install")
 def api_ocr_install(h):
     return {"message": winsys.install_arabic_ocr()}
+
+
+@route("GET", "/ocr/status")
+def api_ocr_status(h):
+    return ocr.status()
+
+
+@route("POST", "/ocr/text")
+def api_ocr_text(h):
+    """Raw image/PDF upload -> extracted text (engine=auto|tesseract|windows, clean=1 for black/white)."""
+    name = h.query.get("name") or "image.png"
+    data = h.body_bytes()
+    if not data:
+        raise ApiError("الملف فارغ.")
+    ext = Path(name).suffix.lower()
+    if ext not in ocr.IMAGE_EXT | {".pdf"}:
+        raise ApiError("اختر صورة (PNG أو JPG …) أو ملف PDF.")
+    config.SCANS_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = config.SCANS_DIR / ("ocr-" + secrets.token_hex(6) + ext)
+    tmp.write_bytes(data)
+    t0 = time.time()
+    try:
+        r = ocr.ocr_file(tmp, h.query.get("engine", "auto"), binarize=h.query.get("clean") == "1", max_pages=60)
+    finally:
+        tmp.unlink(missing_ok=True)
+    r["seconds"] = round(time.time() - t0, 1)
+    r["chars"] = len(r["text"])
+    security.audit("استخراج نص من صورة", "%s (%d حرف)" % (name, r["chars"]))
+    return r
 
 
 @route("POST", "/ocr")
@@ -1626,6 +1698,67 @@ def api_restore_cancel(h):
     p = config.DATA_DIR / backup.PENDING
     if p.exists():
         p.unlink()
+    return {"ok": True}
+
+
+# ====================================================================== reports
+@route("GET", "/reports")
+def api_reports(h):
+    q = h.query
+    try:
+        return reports.compute(q.get("period", "week"), q.get("start", ""), q.get("end", ""))
+    except ValueError:
+        raise ApiError("تاريخ غير صالح.")
+
+
+@route("POST", "/reports/build")
+def api_reports_build(h):
+    d = h.body_json()
+    try:
+        r = reports.build(d.get("period", "week"), d.get("start", ""), d.get("end", ""),
+                          tuple(d.get("formats") or ("docx", "pdf")))
+    except ValueError:
+        raise ApiError("تاريخ غير صالح.")
+    security.audit("تقرير إنجاز", r["report"]["label"])
+    files = {k: file_info(v) for k, v in r["files"].items()}
+    for v in r["files"].values():
+        remember_output(v, v.stem, "\n".join(reports._summary_lines(r["report"])))
+    return {"files": files, "label": r["report"]["label"]}
+
+
+# ====================================================================== transfer kit
+@route("GET", "/transfer/status")
+def api_transfer_status(h):
+    return transfer.status()
+
+
+@route("POST", "/transfer/kit")
+def api_transfer_kit(h):
+    d = h.body_json()
+    try:
+        st = transfer.start(d.get("password") or "", bool(d.get("program", True)))
+    except ValueError as e:
+        raise ApiError(str(e))
+    security.audit("إنشاء حزمة نقل", "مع البرنامج" if st.get("program") else "البيانات فقط")
+    return st
+
+
+@route("POST", "/transfer/import")
+def api_transfer_import(h):
+    try:
+        m = transfer.import_incoming(h.body_json().get("password") or "")
+    except PermissionError as e:
+        raise ApiError(str(e), 401)
+    except ValueError as e:
+        raise ApiError(str(e))
+    security.audit("استيراد بيانات منقولة")
+    return {"ok": True, "version": m.get("version"),
+            "message": "تم التحقق من البيانات المنقولة. أعد تشغيل التطبيق لتطبيقها."}
+
+
+@route("DELETE", "/transfer/incoming")
+def api_transfer_discard(h):
+    transfer.discard_incoming()
     return {"ok": True}
 
 

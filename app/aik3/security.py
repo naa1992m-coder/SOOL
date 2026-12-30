@@ -16,87 +16,268 @@ CREATE TABLE IF NOT EXISTS audit(
   detail TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  role TEXT NOT NULL DEFAULT 'editor',
+  pin_hash TEXT NOT NULL,
+  salt TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  created REAL NOT NULL,
+  last_login REAL
+);
 """
 
 _lock = threading.Lock()
-STATE = {"locked": False, "fails": 0, "blocked_until": 0.0, "last_activity": time.time()}
+STATE = {"locked": False, "fails": 0, "blocked_until": 0.0, "last_activity": time.time(), "user": None}
 CLASSIFIED = ("سري", "سري للغاية")
 
 
 def init():
     c = db.conn()
     c.executescript(SCHEMA)
+    _migrate_users(c)
     c.commit()
     STATE["locked"] = has_pin()
 
 
 # ------------------------------------------------------------------ audit trail
+def current_user() -> dict | None:
+    return STATE.get("user")
+
+
 def audit(action: str, detail: str = "") -> None:
     try:
+        u = STATE.get("user") or {}
         c = db.conn()
-        c.execute("INSERT INTO audit(ts,action,detail) VALUES(?,?,?)", (time.time(), action, (detail or "")[:500]))
+        c.execute("INSERT INTO audit(ts,action,detail,user) VALUES(?,?,?,?)",
+                  (time.time(), action, (detail or "")[:500], u.get("name", "")))
         c.commit()
     except Exception:
         pass
 
 
-def audit_list(limit: int = 300, q: str = "") -> list[dict]:
-    sql, args = "SELECT * FROM audit", []
+def audit_list(limit: int = 300, q: str = "", since: float = 0, until: float = 0) -> list[dict]:
+    sql, args, where = "SELECT * FROM audit", [], []
     if q:
-        sql += " WHERE action LIKE ? OR detail LIKE ?"
-        args += ["%" + q + "%", "%" + q + "%"]
+        where.append("(action LIKE ? OR detail LIKE ? OR user LIKE ?)")
+        args += ["%" + q + "%"] * 3
+    if since:
+        where.append("ts >= ?"); args.append(since)
+    if until:
+        where.append("ts < ?"); args.append(until)
+    if where:
+        sql += " WHERE " + " AND ".join(where)
     return db.rows_to_list(db.conn().execute(sql + " ORDER BY id DESC LIMIT ?", args + [limit]))
 
 
-# ------------------------------------------------------------------ PIN lock
+# ------------------------------------------------------------------ users (accounts with roles) and PIN lock
+ROLES = {"admin": "مسؤول", "editor": "محرر", "viewer": "اطلاع فقط"}
+_AR = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+
 def _hash(pin: str, salt: bytes) -> str:
     return hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), salt, 200_000).hex()
 
 
+def _norm_pin(pin) -> str:
+    return str(pin or "").translate(_AR).strip()
+
+
+def _valid_pin(pin: str) -> str:
+    pin = _norm_pin(pin)
+    if not re.fullmatch(r"[0-9]{4,12}", pin):
+        raise ValueError("الرمز يجب أن يكون من 4 إلى 12 رقمًا.")
+    return pin
+
+
+def _migrate_users(c) -> None:
+    cols = {r[1] for r in c.execute("PRAGMA table_info(audit)")}
+    if "user" not in cols:
+        c.execute("ALTER TABLE audit ADD COLUMN user TEXT NOT NULL DEFAULT ''")
+    # a single PIN from older versions becomes the first administrator
+    if not c.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+        h = db.get_setting("lock_pin_hash", "")
+        if h:
+            c.execute("INSERT INTO users(name,role,pin_hash,salt,created) VALUES(?,?,?,?,?)",
+                      ("المسؤول", "admin", h, db.get_setting("lock_pin_salt", "") or "00", time.time()))
+            db.set_setting("lock_pin_hash", "")
+
+
+def users(include_inactive: bool = True) -> list[dict]:
+    rows = db.rows_to_list(db.conn().execute(
+        "SELECT id,name,role,active,created,last_login FROM users ORDER BY role='admin' DESC, name"))
+    for r in rows:
+        r["role_label"] = ROLES.get(r["role"], r["role"])
+    return [r for r in rows if include_inactive or r["active"]]
+
+
+def login_list() -> list[dict]:
+    return [{"id": u["id"], "name": u["name"]} for u in users(False)]
+
+
+def _user(uid: int) -> dict:
+    r = db.conn().execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    if not r:
+        raise ValueError("المستخدم غير موجود.")
+    return dict(r)
+
+
+def _admins() -> int:
+    return db.conn().execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1").fetchone()[0]
+
+
 def has_pin() -> bool:
-    return bool(db.get_setting("lock_pin_hash", ""))
+    """True when at least one account exists (the app then asks who is using it)."""
+    return bool(db.conn().execute("SELECT 1 FROM users WHERE active=1 LIMIT 1").fetchone())
+
+
+def role() -> str:
+    if not has_pin():
+        return "admin"
+    u = STATE.get("user")
+    return u["role"] if u else ""
+
+
+def add_user(name: str, role_: str, pin: str) -> dict:
+    name = (name or "").strip()
+    if not name or len(name) > 60:
+        raise ValueError("اكتب اسم المستخدم (حتى 60 حرفًا).")
+    if role_ not in ROLES:
+        raise ValueError("صلاحية غير معروفة.")
+    first = not has_pin()
+    if first:
+        role_ = "admin"
+    pin = _valid_pin(pin)
+    salt = os.urandom(16)
+    c = db.conn()
+    try:
+        cur = c.execute("INSERT INTO users(name,role,pin_hash,salt,created) VALUES(?,?,?,?,?)",
+                        (name, role_, _hash(pin, salt), salt.hex(), time.time()))
+    except Exception:
+        c.rollback()
+        raise ValueError("يوجد مستخدم بهذا الاسم.")
+    c.commit()
+    u = {"id": cur.lastrowid, "name": name, "role": role_}
+    if first:
+        STATE.update(user=u, locked=False)
+    audit("إضافة مستخدم", "%s (%s)" % (name, ROLES[role_]))
+    return u
+
+
+def update_user(uid: int, name: str | None = None, role_: str | None = None, pin: str | None = None,
+                active: bool | None = None) -> dict:
+    u = _user(uid)
+    c = db.conn()
+    try:
+        _apply_user_changes(c, u, uid, name, role_, pin, active)
+    except Exception:
+        c.rollback()
+        raise
+    c.commit()
+    audit("تعديل مستخدم", u["name"])
+    cur = STATE.get("user")
+    if cur and cur["id"] == uid:
+        nu = _user(uid)
+        STATE["user"] = {"id": uid, "name": nu["name"], "role": nu["role"]}
+    return {"ok": True}
+
+
+def _apply_user_changes(c, u, uid, name, role_, pin, active) -> None:
+    if pin:
+        pin = _valid_pin(pin)
+    if role_ is not None and role_ != u["role"]:
+        if role_ not in ROLES:
+            raise ValueError("صلاحية غير معروفة.")
+        if u["role"] == "admin" and _admins() <= 1:
+            raise ValueError("لا يمكن تغيير صلاحية آخر مسؤول.")
+        c.execute("UPDATE users SET role=? WHERE id=?", (role_, uid))
+    if active is not None and bool(active) != bool(u["active"]):
+        if not active and u["role"] == "admin" and _admins() <= 1:
+            raise ValueError("لا يمكن إيقاف آخر مسؤول.")
+        c.execute("UPDATE users SET active=? WHERE id=?", (1 if active else 0, uid))
+    if name and name.strip():
+        try:
+            c.execute("UPDATE users SET name=? WHERE id=?", (name.strip()[:60], uid))
+        except Exception:
+            raise ValueError("يوجد مستخدم بهذا الاسم.")
+    if pin:
+        salt = os.urandom(16)
+        c.execute("UPDATE users SET pin_hash=?, salt=? WHERE id=?", (_hash(pin, salt), salt.hex(), uid))
+
+
+def delete_user(uid: int) -> None:
+    u = _user(uid)
+    cur = STATE.get("user")
+    if cur and cur["id"] == uid:
+        raise ValueError("لا يمكنك حذف حسابك وأنت مسجّل به.")
+    if u["role"] == "admin" and _admins() <= 1:
+        raise ValueError("لا يمكن حذف آخر مسؤول.")
+    db.conn().execute("DELETE FROM users WHERE id=?", (uid,))
+    db.conn().commit()
+    audit("حذف مستخدم", u["name"])
+
+
+def _check_user_pin(u: dict, pin) -> bool:
+    salt = bytes.fromhex(u["salt"] or "00")
+    return hmac.compare_digest(_hash(_norm_pin(pin), salt), u["pin_hash"])
+
+
+def check_pin(pin: str) -> bool:
+    """Confirms the PIN of whoever is using the app now (always true when there are no accounts)."""
+    if not has_pin():
+        return True
+    cur = STATE.get("user")
+    return bool(cur) and _check_user_pin(_user(cur["id"]), pin)
 
 
 def set_pin(pin: str, old_pin: str = "") -> None:
-    pin = (pin or "").strip()
-    if has_pin() and not check_pin(old_pin):
+    """With no accounts, creates the first administrator; otherwise changes the current user's PIN."""
+    if not has_pin():
+        add_user("المسؤول", "admin", pin)
+        return
+    cur = STATE.get("user")
+    if not cur or not check_pin(old_pin):
         raise PermissionError("الرمز الحالي غير صحيح.")
-    if not re.fullmatch(r"[0-9]{4,12}", pin.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))):
-        raise ValueError("الرمز يجب أن يكون من 4 إلى 12 رقمًا.")
-    salt = os.urandom(16)
-    db.set_setting("lock_pin_salt", salt.hex())
-    db.set_setting("lock_pin_hash", _hash(pin.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")), salt))
-    audit("تعيين رمز القفل")
+    update_user(cur["id"], pin=pin)
+    audit("تغيير رمز الدخول")
 
 
 def remove_pin(pin: str) -> None:
     if not check_pin(pin):
         raise PermissionError("الرمز غير صحيح.")
-    db.set_setting("lock_pin_hash", "")
-    STATE["locked"] = False
+    if len(users()) > 1:
+        raise ValueError("احذف المستخدمين الآخرين أولًا من «المستخدمون والصلاحيات».")
+    if role() != "admin":
+        raise PermissionError("هذا الإجراء للمسؤول فقط.")
     audit("إزالة رمز القفل")
+    db.conn().execute("DELETE FROM users")
+    db.conn().commit()
+    STATE.update(locked=False, user=None)
 
 
-def check_pin(pin: str) -> bool:
-    h = db.get_setting("lock_pin_hash", "")
-    if not h:
-        return True
-    salt = bytes.fromhex(db.get_setting("lock_pin_salt", "") or "00")
-    pin = (pin or "").translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")).strip()
-    return hmac.compare_digest(_hash(pin, salt), h)
-
-
-def unlock(pin: str) -> bool:
+def unlock(pin: str, user_id: int | None = None) -> bool:
     with _lock:
         now = time.time()
         if now < STATE["blocked_until"]:
             raise PermissionError("محاولات كثيرة خاطئة. انتظر %d ثانية." % int(STATE["blocked_until"] - now))
-        if check_pin(pin):
-            STATE.update(locked=False, fails=0, last_activity=now)
-            audit("فتح القفل")
-            return True
+        cands = users(False)
+        if user_id:
+            cands = [u for u in cands if u["id"] == int(user_id)]
+        elif len(cands) > 1:
+            raise ValueError("اختر اسم المستخدم.")
+        for c in cands:
+            full = _user(c["id"])
+            if _check_user_pin(full, pin):
+                STATE.update(locked=False, fails=0, last_activity=now,
+                             user={"id": full["id"], "name": full["name"], "role": full["role"]})
+                db.conn().execute("UPDATE users SET last_login=? WHERE id=?", (now, full["id"]))
+                db.conn().commit()
+                audit("فتح القفل", full["name"])
+                return True
         STATE["fails"] += 1
-        audit("محاولة فتح خاطئة", "عدد المحاولات: %d" % STATE["fails"])
+        STATE["user"] = None
+        audit("محاولة دخول خاطئة", "%s — عدد المحاولات: %d" % (cands[0]["name"] if len(cands) == 1 else "", STATE["fails"]))
         if STATE["fails"] >= 5:
             STATE["blocked_until"] = now + 60
             STATE["fails"] = 0
@@ -105,8 +286,8 @@ def unlock(pin: str) -> bool:
 
 def lock() -> None:
     if has_pin():
-        STATE["locked"] = True
-        audit("قفل التطبيق")
+        audit("قفل التطبيق / تبديل المستخدم")
+        STATE.update(locked=True, user=None)
 
 
 def touch() -> None:
@@ -116,8 +297,32 @@ def touch() -> None:
 def auto_lock_tick() -> None:
     minutes = int(db.get_setting("auto_lock_min", 0) or 0)
     if minutes and has_pin() and not STATE["locked"] and time.time() - STATE["last_activity"] > minutes * 60:
-        STATE["locked"] = True
         audit("قفل تلقائي", "بعد %d دقيقة من عدم الاستخدام" % minutes)
+        STATE.update(locked=True, user=None)
+
+
+# what each role may do (the server checks every request against this)
+_VIEWER_POST = re.compile(r"^/(unlock|lock|activity|ping|quit|network/check|rephrase|text/improve|open|reveal|chats|"
+                          r"chats/\d+/send|items/\d+/ask|recognize/(upload|path|item/\d+)|reports/build|ocr/text|"
+                          r"security/pin|security/redact)$")
+_ADMIN_ONLY = re.compile(r"^/(users(/.*)?|security/encryption|network/policy|restore(/.*)?|backup|transfer(/.*)?|"
+                         r"models/(pick|select)|device/folders|branding/.*|engine/(start|restart))$")
+
+
+ADMIN_SETTINGS = {"auto_lock_min", "allow_classified_ai", "strict_mode", "network_policy"}
+
+
+def permission_error(method: str, sub: str) -> str:
+    r = role()
+    if r == "admin" or not r:
+        return ""
+    if method != "GET" and _ADMIN_ONLY.match(sub):
+        return "هذا الإجراء للمسؤول فقط."
+    if method == "GET" and sub in ("/users",):
+        return "هذا الإجراء للمسؤول فقط."
+    if r == "viewer" and method != "GET" and not _VIEWER_POST.match(sub):
+        return "صلاحيتك «اطلاع فقط» لا تسمح بهذا الإجراء."
+    return ""
 
 
 # ------------------------------------------------------------------ masking (redaction)

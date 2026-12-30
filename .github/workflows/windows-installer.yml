@@ -19,7 +19,43 @@ env:
   WHISPER_MODEL_SHA256: ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb
 
 jobs:
+  tesseract:
+    # Offline Arabic/English OCR engine for Windows (Tesseract 5, UB Mannheim build) + best-quality language data.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Collect Tesseract
+        shell: pwsh
+        run: |
+          choco install tesseract -y --no-progress
+          $src = 'C:\Program Files\Tesseract-OCR'
+          if (-not (Test-Path "$src\tesseract.exe")) { throw "tesseract not installed" }
+          New-Item -ItemType Directory -Force tess\tessdata | Out-Null
+          Copy-Item "$src\tesseract.exe", "$src\*.dll" tess\
+          if (Test-Path "$src\tessdata\configs") { Copy-Item -Recurse "$src\tessdata\configs" tess\tessdata\ }
+          foreach ($l in 'ara','eng','osd') {
+            Invoke-WebRequest -UseBasicParsing -OutFile "tess\tessdata\$l.traineddata" "https://github.com/tesseract-ocr/tessdata_best/raw/main/$l.traineddata"
+          }
+          Invoke-WebRequest -UseBasicParsing -OutFile tess\LICENSE https://raw.githubusercontent.com/tesseract-ocr/tesseract/main/LICENSE
+          & .\tess\tesseract.exe --version
+          & .\tess\tesseract.exe --list-langs --tessdata-dir tess\tessdata
+          Add-Type -AssemblyName System.Drawing
+          $bmp = New-Object Drawing.Bitmap 900, 160; $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::White)
+          $g.TextRenderingHint = 'AntiAlias'
+          $fmt = New-Object Drawing.StringFormat ([Drawing.StringFormatFlags]::DirectionRightToLeft)
+          $g.DrawString('الموضوع: طلب صرف مستحقات مالية', (New-Object Drawing.Font 'Arial', 28), [Drawing.Brushes]::Black, (New-Object Drawing.RectangleF 10, 40, 880, 80), $fmt)
+          $bmp.Save("$PWD\t.png"); $g.Dispose(); $bmp.Dispose()
+          $out = & .\tess\tesseract.exe t.png stdout -l ara --tessdata-dir tess\tessdata
+          "OCR: $out"
+          "{0:N1} MB" -f ((Get-ChildItem -Recurse tess | Measure-Object Length -Sum).Sum / 1MB)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tesseract
+          path: tess
+          retention-days: 7
+
   build:
+    needs: tesseract
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -46,8 +82,13 @@ jobs:
           mv model/model.gguf model/Qwen3.5-2B-Q4_K_M.gguf
           curl -sSfL --retry 4 -o model/ggml-small-q5_1.bin "$WHISPER_MODEL_URL"
           echo "$WHISPER_MODEL_SHA256  model/ggml-small-q5_1.bin" | sha256sum -c -
+      - uses: actions/download-artifact@v4
+        with:
+          name: tesseract
+          path: tesseract
       - name: Build installer
         run: |
+          export TESSERACT=$PWD/tesseract REQUIRE_TESSERACT=1
           pip install --quiet pillow arabic-reshaper python-bidi
           PY_NUPKG=$PWD/dl/python.nupkg WHEELS=$PWD/wheels ENGINE=$PWD/engine/bin \
           MODEL=$PWD/model/Qwen3.5-2B-Q4_K_M.gguf WHISPER=$PWD/whisper-out/bin WHISPER_MODEL=$PWD/model/ggml-small-q5_1.bin \
@@ -111,7 +152,7 @@ jobs:
           "installer exit code: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { throw "installer failed" }
           $dir = 'C:\Program Files\AIK3'
-          foreach ($f in 'Python\pythonw.exe','runtime\llama\llama-server.exe','runtime\whisper\whisper-cli.exe','AIK3.exe','app\app.py','manifest.json','uninstall.exe') {
+          foreach ($f in 'Python\pythonw.exe','runtime\llama\llama-server.exe','runtime\whisper\whisper-cli.exe','runtime\tesseract\tesseract.exe','runtime\tesseract\tessdata\ara.traineddata','AIK3.exe','app\app.py','manifest.json','uninstall.exe') {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "missing $f" }
           }
           Get-ChildItem "$env:PUBLIC\Desktop","C:\Users\Public\Desktop" -Filter *.lnk -ErrorAction SilentlyContinue | Select-Object Name
@@ -171,7 +212,8 @@ jobs:
           if (Test-Path 'C:\Program Files\AIK3\runtime') { throw "files left behind" }
           if (Get-NetFirewallRule -Group 'AIK3 Offline' -ErrorAction SilentlyContinue) { throw "firewall rules left behind" }
   publish:
-    # Direct-download release of the tested Lite installer (no zip, no sign-in).
+    # Direct-download release of the tested installers (no zip, no sign-in). GitHub attaches the
+    # source code (zip / tar.gz) to every release automatically.
     needs: [build, test-windows]
     runs-on: ubuntu-24.04
     permissions:
@@ -181,18 +223,28 @@ jobs:
         with:
           name: AIK3-Setup-Lite
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: AIK3-Setup
+          path: dist
       - name: Create or update release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          EXE=$(ls dist/AIK3-Setup-Lite-*.exe | head -1)
-          VER=$(basename "$EXE" .exe | sed 's/AIK3-Setup-Lite-//')
-          TAG="v$VER-lite"
-          (cd dist && sha256sum AIK3-Setup-Lite-*.exe > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          printf '%s\n' "ك3 — مساعد ذكي ومكتبة تعمل دون شبكة. الإصدار $VER (النسخة الخفيفة، دون نموذج التعرف على الصوت)." \
-            "حمّل AIK3-Setup-Lite-$VER.exe وشغّله، ثم اختر: تثبيت على الجهاز، أو نسخة محمولة دون تثبيت." \
+          rm -f dist/*.sha256 dist/*.txt
+          LITE=$(ls dist/AIK3-Setup-Lite-*.exe | head -1)
+          VER=$(basename "$LITE" .exe | sed 's/AIK3-Setup-Lite-//')
+          FULL=dist/AIK3-Setup-$VER.exe
+          TAG="v$VER"
+          (cd dist && sha256sum AIK3-Setup-*.exe > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          printf '%s\n' "ك3 — مساعد ذكي ومكتبة تعمل دون شبكة. الإصدار $VER." "" \
+            "• AIK3-Setup-Lite-$VER.exe — الأصغر حجمًا، دون نموذج التعرف على الكلام (يُنصح به للتحميل)." \
+            "• AIK3-Setup-$VER.exe — الكامل مع التعرف على الكلام." "" \
+            "شغّل الملف ثم اختر: تثبيت على الجهاز، أو نسخة محمولة دون تثبيت." \
+            "الجديد: حسابات مستخدمين بصلاحيات، استخراج النص العربي من الصور، التقارير والإحصائيات، وحزمة نقل بملف واحد لأي جهاز." \
+            "الكود المصدري مفتوح (رخصة MIT) ومرفق أدناه، وتعليمات البناء في docs/BUILD-ar.md." \
             "التطبيق لا يعمل أثناء اتصال الجهاز بالشبكة." > notes.txt
           gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$TAG" "$EXE" dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "AIK3 $VER Lite" --notes-file notes.txt --prerelease
+          gh release create "$TAG" "$LITE" "$FULL" dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "AIK3 $VER" --notes-file notes.txt --latest
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[]|"\(.name) \(.size) \(.url)"'

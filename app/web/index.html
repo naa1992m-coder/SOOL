@@ -33,6 +33,7 @@
         <svg class="ic"><use href="#i-search"/></svg>
         <input id="global-search" placeholder="ابحث في المكتبة والذاكرة…  (Ctrl+K)">
       </div>
+      <button class="user-chip hidden" id="user-chip" title="تبديل المستخدم"><svg class="ic"><use href="#i-user"/></svg><span id="user-name"></span><small id="user-role"></small></button>
       <button class="icon-btn" id="theme-btn" title="الوضع الليلي"><svg class="ic"><use href="#i-moon"/></svg></button>
     </header>
     <div class="watermark hidden" id="watermark"></div>
@@ -42,7 +43,8 @@
 <div id="toasts"></div>
 <div id="lockscreen" class="lockscreen hidden"><div class="lock-card">
   <img src="/static/logo.png" alt="" style="width:72px;height:72px">
-  <h2>التطبيق مقفل</h2><p class="muted small">أدخل رمز القفل للمتابعة</p>
+  <h2>تسجيل الدخول</h2><p class="muted small" id="lock-sub">أدخل رمز القفل للمتابعة</p>
+  <select id="lock-user" class="in hidden" style="text-align:center;margin-bottom:8px"></select>
   <input id="lock-pin" type="password" inputmode="numeric" autocomplete="off" class="in" style="text-align:center;font-size:22px;letter-spacing:6px">
   <button class="btn primary" id="lock-go" style="width:100%;justify-content:center;margin-top:10px">فتح</button>
   <div id="lock-err" class="small" style="color:var(--danger);min-height:20px;margin-top:8px"></div>
@@ -100,6 +102,8 @@
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20a7 7 0 0 1 14 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 13.5a7 7 0 0 1 4 6.5"/></symbol>
     <symbol id="i-wifi-off" viewBox="0 0 24 24"><path d="M2 2l20 20M8.5 16.5a5 5 0 0 1 7 0M5 12.9a10 10 0 0 1 5.2-2.8M19 12.9a10 10 0 0 0-2.3-1.6M2 8.8a15 15 0 0 1 4.2-2.6M22 8.8A15 15 0 0 0 11 5"/><circle cx="12" cy="20" r="1"/></symbol>
     <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8"/></symbol>
     <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></symbol>

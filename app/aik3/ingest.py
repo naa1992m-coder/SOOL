@@ -12,7 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, db, winsys
+from . import config, db, ocr, winsys
 from .textnorm import fix_visual_arabic
 
 TEXT_EXT = {".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".log", ".ini", ".html", ".htm", ".rtf"}
@@ -47,7 +47,7 @@ def _pdf_text(path: Path, ocr: bool = True) -> tuple[str, dict]:
                 parts.append("")
             else:
                 parts.append(t)
-        if need_ocr and config.IS_WINDOWS:
+        if need_ocr:
             tmpdir = config.SCANS_DIR / ("pdf-" + uuid.uuid4().hex[:8])
             tmpdir.mkdir(parents=True, exist_ok=True)
             try:
@@ -59,7 +59,7 @@ def _pdf_text(path: Path, ocr: bool = True) -> tuple[str, dict]:
                     imgs.append((i, p))
                 for i, p in imgs:
                     try:
-                        text, _ = winsys.ocr_images([str(p)])
+                        text, _ = ocr.ocr_images([str(p)])
                         parts[i] = text
                         info["ocr_pages"] += 1
                     except RuntimeError as e:
@@ -184,7 +184,7 @@ def _image_text(path: Path) -> tuple[str, dict]:
             im.convert("RGB").save(tmp)
         src = tmp
     try:
-        text, lang = winsys.ocr_images([str(src)])
+        text, lang = ocr.ocr_images([str(src)])
         info["ocr_lang"] = lang
         return text, info
     except RuntimeError as e:
@@ -355,7 +355,7 @@ def scan_to_library(paths: list[str], title: str = "", make_pdf: bool = True) ->
     title = title or ("مستند ممسوح " + time.strftime("%Y-%m-%d %H:%M"))
     text, lang, err = "", "", ""
     try:
-        text, lang = winsys.ocr_images(paths)
+        text, lang = ocr.ocr_images(paths)
     except RuntimeError as e:
         err = str(e)
     stored = paths[0]

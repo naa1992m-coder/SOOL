@@ -399,6 +399,121 @@ def main():
     junk = call("POST", "/restore", raw=b"not a backup")
     check("restore rejects junk", "error" in junk, junk)
     Path(eb["path"]).unlink()
+    # ---- OCR (bundled engine): Arabic letter photographed small
+    from PIL import Image as _Im, ImageDraw as _Dr, ImageFont as _Fn
+    import io as _io2
+    font_path = None
+    for cand in (r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\tahoma.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
+        if Path(cand).is_file():
+            font_path = cand
+            break
+    os_ = call("GET", "/ocr/status")
+    check("ocr status", "tesseract" in os_ and "engines" in os_, os_)
+    if font_path and os_.get("tesseract"):
+        im = _Im.new("RGB", (900, 220), "white")
+        dr = _Dr.Draw(im)
+        fnt = _Fn.truetype(font_path, 34)
+        for i, line in enumerate(["الموضوع: طلب صرف مستحقات مالية", "رقم المعاملة 1446/77"]):
+            try:
+                w = dr.textlength(line, font=fnt, direction="rtl")
+                dr.text((870 - w, 30 + i * 80), line, fill="black", font=fnt, direction="rtl")
+            except (KeyError, ValueError):   # Pillow without raqm: shape with arabic_reshaper
+                import arabic_reshaper
+                from bidi.algorithm import get_display
+                vis = get_display(arabic_reshaper.reshape(line))
+                w = dr.textlength(vis, font=fnt)
+                dr.text((870 - w, 30 + i * 80), vis, fill="black", font=fnt)
+        im = im.resize((600, 147))
+        ib = _io2.BytesIO()
+        im.save(ib, "JPEG", quality=75)
+        oc = call("POST", "/ocr/text?name=" + urllib.request.quote("خطاب.jpg"), raw=ib.getvalue())
+        txt = oc.get("text", "")
+        check("ocr arabic text", "مستحقات" in txt and "1446/77" in txt and oc.get("engine") == "tesseract", oc)
+    else:
+        check("ocr engine bundled", sys.platform != "win32", os_)
+    check("ocr rejects other files", "error" in call("POST", "/ocr/text?name=a.exe", raw=b"MZ" * 50))
+    # ---- reports
+    for per in ("week", "month", "year"):
+        rr = call("GET", "/reports?period=" + per)
+        check("report " + per, rr.get("totals", {}).get("items_added", 0) >= 1 and rr.get("daily"), rr)
+    rc_ = call("GET", "/reports?period=custom&start=2026-01-01&end=2026-01-31")
+    check("report custom range", len(rc_.get("daily", [])) == 31, rc_.get("label"))
+    rb_ = call("POST", "/reports/build", {"period": "week"})
+    fs = rb_.get("files", {})
+    check("report docx+pdf", fs.get("docx", {}).get("ext") == ".docx" and fs.get("pdf", {}).get("ext") == ".pdf" and Path(fs["pdf"]["path"]).stat().st_size > 5000, rb_)
+    if fs.get("pdf"):
+        import pymupdf as _pm
+        with _pm.open(fs["pdf"]["path"]) as pdoc:
+            ptxt = pdoc[0].get_text()
+        import unicodedata as _ud
+        ptxt = _ud.normalize("NFKC", ptxt)
+        check("report pdf has arabic", "تقرير" in ptxt or "ريرقت" in ptxt, ptxt[:200])
+    # ---- transfer kit (data only here; the full program kit is checked on the installed copy)
+    check("transfer short password refused", "error" in call("POST", "/transfer/kit", {"password": "123", "program": False}))
+    call("POST", "/transfer/kit", {"password": "kit-pass-123", "program": False})
+    for _ in range(120):
+        ts = call("GET", "/transfer/status")
+        if not ts.get("running"):
+            break
+        time.sleep(1)
+    kit = (ts.get("result") or {}).get("path", "")
+    check("transfer kit created", kit.endswith(".aik3backup") and Path(kit).read_bytes().startswith(b"AIK3BK2\n"), ts)
+    if ts.get("program_available"):
+        # installed copy: the full one-file kit (program + encrypted data) must be a runnable portable folder
+        call("POST", "/transfer/kit", {"password": "kit-pass-123", "program": True})
+        for _ in range(900):
+            tf = call("GET", "/transfer/status")
+            if not tf.get("running"):
+                break
+            time.sleep(1)
+        zpath = (tf.get("result") or {}).get("path", "")
+        import zipfile as _zf
+        names = set(_zf.ZipFile(zpath).namelist()) if zpath.endswith(".zip") else set()
+        check("full transfer kit", {"AIK3/AIK3.exe", "AIK3/portable.txt", "AIK3/Data/incoming.aik3backup", "AIK3/app/app.py",
+                                    "AIK3/Python/pythonw.exe"} <= names and not any(n.startswith("AIK3/uninstall") for n in names), tf)
+        if zpath:
+            Path(zpath).unlink()
+    data_dir = Path(call("GET", "/status")["data_dir"])
+    if kit:
+        Path(kit).replace(data_dir / "incoming.aik3backup")
+    check("transfer incoming detected", call("GET", "/status").get("incoming") is True)
+    check("transfer import wrong password", "error" in call("POST", "/transfer/import", {"password": "wrong-pass"}))
+    ti = call("POST", "/transfer/import", {"password": "kit-pass-123"})
+    check("transfer import staged", ti.get("ok") and call("GET", "/status").get("restore_pending") is True and not (data_dir / "incoming.aik3backup").exists(), ti)
+    call("DELETE", "/restore")
+    # ---- multi-user accounts and roles
+    check("first pin creates admin", call("POST", "/security/pin", {"pin": "4321"}).get("ok"))
+    s1 = call("GET", "/status")
+    check("admin logged in", (s1.get("user") or {}).get("role") == "admin" and s1.get("role") == "admin", s1.get("user"))
+    v = call("POST", "/users", {"name": "مستخدم اطلاع", "role": "viewer", "pin": "1111"})
+    e_ = call("POST", "/users", {"name": "محرر", "role": "editor", "pin": "2222"})
+    check("users added", v.get("id") and e_.get("id"), (v, e_))
+    check("duplicate user refused", "error" in call("POST", "/users", {"name": "محرر", "role": "editor", "pin": "3333"}))
+    ul = call("GET", "/users/login")
+    check("login list", len(ul) == 3 and all("pin_hash" not in u for u in ul), ul)
+    call("POST", "/lock")
+    check("locked needs user", "error" in call("POST", "/unlock", {"pin": "1111"}))
+    check("wrong pin refused", "error" in call("POST", "/unlock", {"pin": "9999", "user_id": v["id"]}))
+    check("viewer unlock", call("POST", "/unlock", {"pin": "1111", "user_id": v["id"]}).get("ok"))
+    check("viewer cannot add", "error" in call("POST", "/items", {"title": "x", "content": "y"}))
+    check("viewer can search", isinstance(call("GET", "/items?q=" + urllib.request.quote("عقد")), (list, dict)))
+    check("viewer cannot manage users", "error" in call("GET", "/users"))
+    call("POST", "/lock")
+    call("POST", "/unlock", {"pin": "2222", "user_id": e_["id"]})
+    nid = call("POST", "/items", {"title": "ملاحظة المحرر", "content": "نص تجريبي"})
+    check("editor can add", nid.get("id"), nid)
+    check("editor cannot change security", "error" in call("POST", "/settings", {"strict_mode": False}))
+    check("editor cannot back up", "error" in call("POST", "/backup", {}))
+    aud = call("GET", "/security/audit?limit=50")
+    check("audit has user names", any(r.get("user") == "محرر" for r in aud), aud[:3])
+    call("POST", "/lock")
+    admin_id = [u for u in ul if u["name"] not in ("مستخدم اطلاع", "محرر")][0]["id"]
+    check("admin unlock", call("POST", "/unlock", {"pin": "4321", "user_id": admin_id}).get("ok"))
+    check("cannot delete self", "error" in call("DELETE", f"/users/{admin_id}"))
+    check("cannot demote last admin", "error" in call("PUT", f"/users/{admin_id}", {"role": "viewer"}))
+    for uid in (v["id"], e_["id"]):
+        call("DELETE", f"/users/{uid}")
+    check("pin removed", call("DELETE", "/security/pin", {"pin": "4321"}).get("ok") and not call("GET", "/status").get("has_pin"))
     st = call("GET", "/status")["stats"]
     check("stats", st["items"] >= 10 and st["examples"] >= 2, st)
     print(f"\n{len(FAILS)} failures in {time.time() - t0:.0f}s", FAILS)

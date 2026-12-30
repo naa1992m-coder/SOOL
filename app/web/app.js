@@ -163,7 +163,8 @@ const PAGES = {
   docs: { t: "استوديو المستندات", s: "Word · PowerPoint · Excel", i: "doc" },
   briefings: { t: "الإيجازات", s: "عروض موقف سير العمل بنسب الإنجاز والصور — PowerPoint وPDF", i: "chart" },
   images: { t: "أدوات الصور", s: "تصاميم، شهادات، رسوم بيانية وتحرير صور", i: "image" },
-  tools: { t: "الأدوات الذكية", s: "الصوت · التعرف على الملفات · صياغة الجمل · ترتيب الملفات", i: "mic" },
+  tools: { t: "الأدوات الذكية", s: "استخراج النص من الصور · الصوت · التعرف على الملفات · صياغة الجمل · ترتيب الملفات", i: "mic" },
+  reports: { t: "التقارير والإحصائيات", s: "إنجاز العمل لأسبوع أو شهر أو فترة تختارها — بالأرقام والرسوم، وتصدير وورد وPDF", i: "chart" },
   sep2: null,
   memory: { t: "الذاكرة والتعلّم", s: "ما يتذكره المساعد وما تعلمه من أعمالك المعتمدة", i: "brain" },
   security: { t: "الأمان والسرية", s: "قفل التطبيق، سجل العمليات، إخفاء البيانات الحساسة، والوثائق السرية", i: "shield" },
@@ -192,6 +193,10 @@ async function refreshStatus() {
     const s = await GET("/status"); state.status = s;
     showNetBlock(s.network);
     if (s.locked) showLock();
+    else if (s.incoming && !window._askedIncoming) { window._askedIncoming = true; askIncoming(); }
+    const uc = $("#user-chip");
+    if (s.user && !s.locked) { $("#user-name").textContent = s.user.name; $("#user-role").textContent = ({ admin: "مسؤول", editor: "محرر", viewer: "اطلاع فقط" })[s.user.role] || ""; uc.classList.remove("hidden"); }
+    else uc.classList.add("hidden");
     const e = s.engine, pill = $("#engine-pill");
     pill.className = "engine " + e.status;
     const txt = { ready: "النموذج جاهز", starting: "جارٍ تحميل النموذج…", stopped: "النموذج متوقف", error: "تعذر تشغيل النموذج" }[e.status] || e.status;
@@ -227,12 +232,36 @@ function showNotice() {
 }
 $("#notice-ok").onclick = () => $("#notice").classList.add("hidden");
 
+function askIncoming() {
+  modal("بيانات منقولة من جهاز آخر", `<p>هذه النسخة جاءت ضمن <b>حزمة نقل</b> تحتوي بياناتك المشفرة (المكتبة، الخطابات، النماذج، المستخدمون والإعدادات).</p>
+    <label class="f">كلمة مرور الحزمة<input class="in" type="password" id="in-pw" autocomplete="off"></label><div id="in-err" class="small mt" style="color:#b00020"></div>
+    <div class="row end mt"><button class="btn" id="in-skip">البدء بدون بيانات</button><button class="btn primary" id="in-ok">استعادة البيانات</button></div>`, b => {
+    $("#in-ok", b).onclick = e => busy(e.currentTarget, async () => {
+      try { const r = await POST("/transfer/import", { password: $("#in-pw", b).value }); $("#in-err", b).style.color = ""; $("#in-err", b).textContent = r.message;
+        $("#in-ok", b).outerHTML = `<button class="btn primary" id="in-quit">إغلاق التطبيق الآن</button>`; $("#in-skip", b).remove();
+        $("#in-quit", b).onclick = () => POST("/quit").catch(() => {}).finally(() => document.body.innerHTML = `<div class="empty" style="margin-top:20vh">أُغلق التطبيق. شغّله من جديد لتطبيق البيانات المنقولة.</div>`);
+      } catch (er) { $("#in-err", b).textContent = er.message; }
+    });
+    $("#in-skip", b).onclick = async () => { if (!confirm("ستُحذف البيانات المنقولة من هذه النسخة. متابعة؟")) return; await DEL("/transfer/incoming"); closeModal(); };
+  });
+}
 function showLock() {
   const ls = $("#lockscreen"); if (!ls.classList.contains("hidden")) return;
   ls.classList.remove("hidden"); $("#lock-pin").value = ""; $("#lock-err").textContent = ""; setTimeout(() => $("#lock-pin").focus(), 50);
+  GET("/users/login").then(us => {
+    const sel = $("#lock-user");
+    if (us.length > 1) {
+      let last = null; try { last = localStorage.getItem("aik3-last-user"); } catch {}
+      sel.innerHTML = `<option value="">— اختر المستخدم —</option>` + us.map(u => `<option value="${u.id}" ${String(u.id) === last ? "selected" : ""}>${esc(u.name)}</option>`).join("");
+      sel.classList.remove("hidden"); $("#lock-sub").textContent = "اختر اسمك ثم أدخل رمزك";
+    } else { sel.innerHTML = us.length ? `<option value="${us[0].id}">${esc(us[0].name)}</option>` : ""; sel.classList.add("hidden"); $("#lock-sub").textContent = "أدخل رمز القفل للمتابعة"; }
+  }).catch(() => {});
 }
+$("#user-chip").onclick = async () => { await POST("/lock"); showLock(); };
 async function tryUnlock() {
-  try { await POST("/unlock", { pin: $("#lock-pin").value }); $("#lockscreen").classList.add("hidden"); await refreshStatus(); route(); }
+  const uid = $("#lock-user").value;
+  if (!$("#lock-user").classList.contains("hidden") && !uid) { $("#lock-err").textContent = "اختر اسم المستخدم."; return; }
+  try { await POST("/unlock", { pin: $("#lock-pin").value, user_id: uid ? +uid : null }); try { localStorage.setItem("aik3-last-user", uid); } catch {} $("#lockscreen").classList.add("hidden"); await refreshStatus(); route(); }
   catch (e) { $("#lock-err").textContent = e.message; $("#lock-pin").select(); }
 }
 $("#lock-go").onclick = tryUnlock;
@@ -891,6 +920,7 @@ VIEWS.security = async view => {
       <label class="row small mt"><input type="checkbox" id="sc-cls" ${s.allow_classified_ai ? "checked" : ""}> السماح للذكاء الاصطناعي بقراءة الوثائق المصنفة «سري» و«سري للغاية»</label>
       <p class="small muted">الوثائق المصنفة سرية تبقى في المكتبة وتظهر في البحث، لكنها لا تُستخدم كمراجع للإجابات ما لم تسمح بذلك. التصنيف يُقرأ تلقائيًا من رأس المستند، ويمكن تغييره من المكتبة.</p>
       <p class="small">كل الإجابات والخطابات تمر على <b>المدقق الآلي</b>: أي رقم أو تاريخ غير موجود في المصادر أو في بياناتك يظهر لك بتنبيه أصفر، وأي بيان أدخلته ولم يظهر في الخطاب يُنبَّه عليه.</p></div></div>
+    <div class="card mt" id="users-card"></div>
     <div class="grid g2 mt">
     <div class="card"><h3>${icon("shield")} العزل عن الشبكة</h3>
       <div id="net-st" class="small"></div>
@@ -905,7 +935,7 @@ VIEWS.security = async view => {
         <label class="btn">${icon("word")} إخفاء في ملف Word<input type="file" id="rd-file" hidden accept=".docx"></label></div></div>
         <div><textarea class="in" id="rd-out" rows="7" readonly placeholder="النتيجة"></textarea><div id="rd-res" class="small mt"></div></div></div></div>
     <div class="card mt"><div class="row"><h3 style="margin:0">${icon("book")} سجل العمليات</h3><span class="spacer"></span><input class="in" id="au-q" placeholder="بحث في السجل…" style="width:260px"></div>
-      <div style="max-height:420px;overflow:auto" class="mt"><table class="grid-t"><thead><tr><th>الوقت</th><th>العملية</th><th>التفاصيل</th></tr></thead><tbody id="au-body"></tbody></table></div></div></div>`));
+      <div style="max-height:420px;overflow:auto" class="mt"><table class="grid-t"><thead><tr><th>الوقت</th><th>المستخدم</th><th>العملية</th><th>التفاصيل</th></tr></thead><tbody id="au-body"></tbody></table></div></div></div>`));
   $("#pn-set").onclick = e => busy(e.currentTarget, async () => { await POST("/security/pin", { pin: $("#pn-new").value, old_pin: $("#pn-old") ? $("#pn-old").value : "" }); toast("حُفظ رمز القفل", "ok"); route(); });
   if ($("#pn-lock")) $("#pn-lock").onclick = async () => { await POST("/lock"); showLock(); };
   if ($("#pn-rm")) $("#pn-rm").onclick = () => modal("إلغاء القفل", `<label class="f">الرمز الحالي<input class="in" type="password" id="rm-p"></label><div class="row end mt"><button class="btn danger" id="rm-ok">إلغاء القفل</button></div>`, b => {
@@ -913,6 +943,35 @@ VIEWS.security = async view => {
   });
   const setS = async (k, v) => { state.settings = await POST("/settings", { [k]: v }); toast("حُفظ", "ok"); };
   $("#pn-auto").onchange = e => setS("auto_lock_min", +e.target.value);
+  // ---- users and roles (administrator only)
+  const uc = $("#users-card");
+  const roleOpts = cur => [["admin", "مسؤول — كل الصلاحيات"], ["editor", "محرر — إنشاء وتعديل دون إعدادات الأمان"], ["viewer", "اطلاع فقط — قراءة وبحث ومحادثة"]].map(([v, l]) => `<option value="${v}" ${v === cur ? "selected" : ""}>${l}</option>`).join("");
+  const loadUsers = async () => {
+    if (!st.has_pin) { uc.innerHTML = `<h3>${icon("users")} المستخدمون والصلاحيات</h3><p class="small muted">فعّل القفل أولًا (أعلاه)؛ يصبح صاحب الرمز الأول «المسؤول»، ثم يمكنه إضافة مستخدمين بصلاحيات مختلفة، ولكل مستخدم رمزه، وتُسجَّل عملياته باسمه في سجل العمليات.</p>`; return; }
+    if (st.role !== "admin") { uc.innerHTML = `<h3>${icon("users")} المستخدمون والصلاحيات</h3><p class="small">أنت مسجّل باسم <b>${esc(st.user ? st.user.name : "")}</b>. إدارة المستخدمين متاحة للمسؤول فقط، ويمكنك تغيير رمزك من بطاقة القفل.</p>`; return; }
+    const r = await GET("/users");
+    uc.innerHTML = `<h3>${icon("users")} المستخدمون والصلاحيات</h3>
+      <table class="grid-t"><thead><tr><th>الاسم</th><th>الصلاحية</th><th>الحالة</th><th>آخر دخول</th><th></th></tr></thead><tbody>${r.users.map(u => `<tr data-u="${u.id}">
+        <td><b>${esc(u.name)}</b>${st.user && st.user.id === u.id ? ` <span class="role-tag">أنت</span>` : ""}</td>
+        <td><select class="in" data-role style="min-width:150px">${roleOpts(u.role)}</select></td>
+        <td><label class="row small"><input type="checkbox" data-active ${u.active ? "checked" : ""}> مفعّل</label></td>
+        <td class="small muted">${u.last_login ? new Date(u.last_login * 1000).toLocaleString("ar-SA-u-nu-latn") : "—"}</td>
+        <td><div class="row"><button class="btn sm" data-pin>تغيير الرمز</button>${st.user && st.user.id === u.id ? "" : `<button class="btn sm danger" data-del>حذف</button>`}</div></td></tr>`).join("")}</tbody></table>
+      <div class="grid g3 mt"><label class="f">اسم المستخدم<input class="in" id="nu-name" maxlength="60"></label>
+        <label class="f">الصلاحية<select class="in" id="nu-role">${roleOpts("editor")}</select></label>
+        <label class="f">رمز الدخول (4–12 رقمًا)<input class="in" id="nu-pin" type="password" inputmode="numeric"></label></div>
+      <div class="row mt"><button class="btn primary" id="nu-add">${icon("plus")} إضافة مستخدم</button><span class="small muted">لكل مستخدم رمزه؛ تبديل المستخدم من الاسم أعلى الشاشة.</span></div>`;
+    $("#nu-add", uc).onclick = e => busy(e.currentTarget, async () => { await POST("/users", { name: $("#nu-name", uc).value, role: $("#nu-role", uc).value, pin: $("#nu-pin", uc).value }); toast("أُضيف المستخدم", "ok"); loadUsers(); });
+    $$("[data-u]", uc).forEach(tr => {
+      const id = +tr.dataset.u, put = async d => { try { await api("PUT", `/users/${id}`, d); toast("حُفظ", "ok"); } catch (er) { toast(er.message, "err"); } loadUsers(); };
+      $("[data-role]", tr).onchange = e => put({ role: e.target.value });
+      $("[data-active]", tr).onchange = e => put({ active: e.target.checked });
+      $("[data-pin]", tr).onclick = () => modal("رمز دخول جديد", `<label class="f">الرمز الجديد (4–12 رقمًا)<input class="in" type="password" inputmode="numeric" id="up-p"></label><div class="row end mt"><button class="btn primary" id="up-ok">حفظ</button></div>`, b => { $("#up-ok", b).onclick = () => { const v = $("#up-p", b).value; closeModal(); put({ pin: v }); }; });
+      const del = $("[data-del]", tr);
+      if (del) del.onclick = async () => { if (!confirm("حذف هذا المستخدم؟ تبقى عملياته في السجل.")) return; try { await api("DELETE", `/users/${id}`); toast("حُذف", "ok"); } catch (er) { toast(er.message, "err"); } loadUsers(); };
+    });
+  };
+  loadUsers();
   $("#sc-strict").onchange = e => setS("strict_mode", e.target.checked);
   $("#sc-cls").onchange = e => setS("allow_classified_ai", e.target.checked);
   const kinds = () => $$("[data-pk]").filter(x => x.checked).map(x => x.dataset.pk).join(",");
@@ -921,7 +980,7 @@ VIEWS.security = async view => {
   $("#rd-file").onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const r = await api("POST", `/security/redact?kinds=${kinds()}&name=${encodeURIComponent(f.name)}`, undefined, f); $("#rd-res").innerHTML = showCounts(r.counts) + fileCard(r.file); } catch (er) { toast(er.message, "err"); } e.target.value = ""; };
   async function loadAudit() {
     const rows = await GET(`/security/audit?limit=400&q=${encodeURIComponent($("#au-q").value.trim())}`);
-    $("#au-body").innerHTML = rows.map(r => `<tr><td class="small" style="white-space:nowrap">${fmtDate(r.ts)}</td><td><b>${esc(r.action)}</b></td><td class="small">${esc(r.detail)}</td></tr>`).join("") || `<tr><td colspan="3" class="empty small">لا توجد عمليات</td></tr>`;
+    $("#au-body").innerHTML = rows.map(r => `<tr><td class="small" style="white-space:nowrap">${fmtDate(r.ts)}</td><td class="small">${esc(r.user || "—")}</td><td><b>${esc(r.action)}</b></td><td class="small">${esc(r.detail)}</td></tr>`).join("") || `<tr><td colspan="4" class="empty small">لا توجد عمليات</td></tr>`;
   }
   $("#au-q").addEventListener("input", debounce(loadAudit, 300));
   loadAudit();
@@ -1431,9 +1490,49 @@ function speak(text) {
 
 /* ------------------------------------------------------------ smart tools */
 VIEWS.tools = async (view, start) => {
-  view.append(h(`<div><div class="tabs"><button data-t="voice">${icon("mic")} الصوت</button><button data-t="recognize">${icon("eye")} التعرف على الملفات</button><button data-t="rephrase">${icon("pen")} صياغة الجمل</button><button data-t="organize">${icon("sort")} ترتيب الملفات</button></div><div id="tool-tab" class="mt"></div></div>`));
+  view.append(h(`<div><div class="tabs"><button data-t="ocr">${icon("scan")} استخراج النص</button><button data-t="voice">${icon("mic")} الصوت</button><button data-t="recognize">${icon("eye")} التعرف على الملفات</button><button data-t="rephrase">${icon("pen")} صياغة الجمل</button><button data-t="organize">${icon("sort")} ترتيب الملفات</button></div><div id="tool-tab" class="mt"></div></div>`));
   const T = {};
   const st = state.status || {};
+
+  T.ocr = async box => {
+    box.innerHTML = `<div class="grid g2"><div class="card"><h3>${icon("scan")} استخراج النص من صورة أو PDF</h3>
+      <p class="small muted">صوّر الخطاب أو المعاملة بالجوال أو الماسح، ثم ضع الصورة هنا ليُستخرج نصها العربي والإنجليزي قابلًا للتعديل والنسخ والحفظ. يعمل على جهازك بالكامل.</p>
+      <div class="drop" id="oc-drop">${icon("import")}<div>اسحب الصورة أو ملف PDF هنا أو</div><div class="row" style="justify-content:center"><input type="file" id="oc-file" accept="image/*,.pdf,.tif,.tiff" hidden><button class="btn primary" id="oc-pick">اختيار ملف</button></div></div>
+      <div class="grid g2 mt"><label class="f">المحرك<select class="in" id="oc-eng"><option value="auto">تلقائي (الأفضل المتاح)</option><option value="tesseract">المحرك المرفق</option><option value="windows">محرك ويندوز</option></select></label>
+        <label class="row small" style="align-self:end"><input type="checkbox" id="oc-clean"> تنظيف الخلفية (للصور الباهتة أو المظللة)</label></div>
+      <div id="oc-st" class="small muted mt"></div><div id="oc-prev" class="mt"></div></div>
+      <div class="card"><h3>النص المستخرج</h3><textarea class="in" id="oc-text" rows="16" placeholder="سيظهر النص هنا… راجعه وصحّح ما يلزم قبل الحفظ."></textarea>
+        <div class="row mt"><button class="btn" id="oc-copy">${icon("copy")} نسخ</button><button class="btn" id="oc-save">${icon("book")} حفظ بالمكتبة</button><button class="btn" id="oc-word">${icon("doc")} تصدير وورد</button><button class="btn" id="oc-fix">${icon("pen")} تحسين الصياغة</button></div>
+        <div id="oc-out" class="mt"></div></div></div>`;
+    GET("/ocr/status").then(s => {
+      $("#oc-st", box).innerHTML = s.tesseract ? `${icon("check")} المحرك المرفق جاهز (عربي + إنجليزي)${s.windows_arabic ? " · ومحرك ويندوز العربي متاح" : ""}.`
+        : s.windows_arabic ? "يُستخدم محرك ويندوز للتعرف على النص." : `<span style="color:var(--danger,#b00020)">لا يوجد محرك للتعرف على النص في هذه النسخة.</span>`;
+    }).catch(() => {});
+    const ta = $("#oc-text", box);
+    let name = "";
+    const run = async f => {
+      name = f.name.replace(/\.[^.]+$/, "");
+      const prev = $("#oc-prev", box);
+      prev.innerHTML = f.type.startsWith("image/") ? `<img class="img-out" style="max-height:260px" src="${URL.createObjectURL(f)}">` : "";
+      $("#oc-st", box).innerHTML = `<span class="spin"></span> جارٍ استخراج النص…`;
+      try {
+        const r = await api("POST", `/ocr/text?name=${encodeURIComponent(f.name)}&engine=${$("#oc-eng", box).value}&clean=${$("#oc-clean", box).checked ? 1 : 0}`, undefined, f);
+        ta.value = r.text;
+        $("#oc-st", box).textContent = r.text ? `استُخرج ${r.chars} حرفًا من ${r.pages} صفحة خلال ${r.seconds} ث — ${r.engine_label}. راجع النص قبل اعتماده.` : "لم يُعثر على نص واضح. جرّب «تنظيف الخلفية» أو صورة أوضح.";
+      } catch (e) { $("#oc-st", box).textContent = e.message; }
+    };
+    $("#oc-pick", box).onclick = () => $("#oc-file", box).click();
+    $("#oc-file", box).onchange = e => { if (e.target.files[0]) run(e.target.files[0]); e.target.value = ""; };
+    const drop = $("#oc-drop", box);
+    drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+    drop.ondragleave = () => drop.classList.remove("over");
+    drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) run(e.dataTransfer.files[0]); };
+    const need = () => { if (!ta.value.trim()) throw new Error("لا يوجد نص."); };
+    $("#oc-copy", box).onclick = () => { navigator.clipboard.writeText(ta.value); toast("نُسخ", "ok"); };
+    $("#oc-save", box).onclick = e => busy(e.currentTarget, async () => { need(); await POST("/items", { title: name || "نص مستخرج من صورة", content: ta.value, kind: "scan" }); toast("حُفظ بالمكتبة", "ok"); });
+    $("#oc-word", box).onclick = e => busy(e.currentTarget, async () => { need(); $("#oc-out", box).innerHTML = fileCard(await POST("/docs/word", { title: name || "نص مستخرج", text: ta.value })); });
+    $("#oc-fix", box).onclick = () => { sessionStorage.setItem("aik3-rephrase", ta.value); go("tools", "rephrase"); };
+  };
 
   T.voice = async box => {
     const vs = await GET("/voice/status");
@@ -1586,6 +1685,64 @@ VIEWS.tools = async (view, start) => {
   (tabs.find(b => b.dataset.t === start) || tabs[0]).click();
 };
 
+/* ------------------------------------------------------------ reports */
+VIEWS.reports = async view => {
+  view.append(h(`<div><div class="card"><div class="row" style="flex-wrap:wrap;gap:10px">
+      <div class="tabs" id="rp-per" style="margin:0"><button data-p="week">آخر 7 أيام</button><button data-p="month">هذا الشهر</button><button data-p="last_month">الشهر الماضي</button><button data-p="year">هذا العام</button><button data-p="custom">فترة محددة</button></div>
+      <span id="rp-custom" class="row hidden"><input type="date" class="in" id="rp-a" style="width:auto"> إلى <input type="date" class="in" id="rp-b" style="width:auto"><button class="btn sm" id="rp-show">عرض</button></span>
+      <span class="spacer"></span><button class="btn primary" id="rp-build">${icon("doc")} تصدير التقرير (وورد + PDF)</button></div>
+      <div id="rp-files" class="mt"></div></div>
+    <div id="rp-body" class="mt"></div></div>`));
+  let period = "week";
+  const q = () => `period=${period}` + (period === "custom" ? `&start=${$("#rp-a").value}&end=${$("#rp-b").value}` : "");
+  const tile = (n, label, prev) => {
+    const d = n - prev;
+    const tr = !prev && !n ? "" : d > 0 ? `<span class="small" style="color:#0f7a3a">▲ ${d}</span>` : d < 0 ? `<span class="small" style="color:#b00020">▼ ${-d}</span>` : `<span class="small muted">=</span>`;
+    return `<div class="card rp-tile"><div class="small muted">${esc(label)}</div><div style="font-size:28px;font-weight:700">${n}</div>${tr}</div>`;
+  };
+  const bars = (rows, key, lbl) => {
+    const max = Math.max(1, ...rows.map(r => r[key]));
+    return rows.map(r => `<div class="row" style="gap:8px;margin:3px 0"><span class="small" style="width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r[lbl])}">${esc(r[lbl])}</span>
+      <div style="flex:1;background:rgba(30,90,170,.08);border-radius:6px;height:14px"><div style="width:${100 * r[key] / max}%;background:var(--primary,#1f5fa8);height:14px;border-radius:6px"></div></div><b class="small" style="width:36px">${r[key]}</b></div>`).join("");
+  };
+  const load = async () => {
+    const r = await GET("/reports?" + q());
+    const T = r.totals, P = r.previous, L = r.labels;
+    const main = ["items_added", "letters", "outputs", "forms_filled", "questions", "briefings", "ocr", "files_organized"];
+    const maxD = Math.max(1, ...r.daily.map(d => d.count));
+    $("#rp-body").innerHTML = `<h3 style="margin:4px 0 10px">${esc(r.label)}</h3>
+      <div class="grid g4">${main.map(k => tile(T[k], L[k], P[k])).join("")}</div>
+      <div class="grid g2 mt">
+        <div class="card"><h3>${icon("chart")} النشاط ${r.by_month ? "الشهري" : "اليومي"}</h3>
+          <div style="display:flex;align-items:flex-end;gap:4px;height:180px;direction:ltr">${r.daily.map(d => `<div title="${esc(d.day)}: ${d.count}" style="flex:1;display:flex;flex-direction:column;justify-content:flex-end;height:100%"><div style="height:${100 * d.count / maxD}%;min-height:${d.count ? 3 : 0}px;background:var(--primary,#1f5fa8);border-radius:4px 4px 0 0"></div></div>`).join("")}</div>
+          <div style="display:flex;gap:4px;direction:ltr">${r.daily.map((d, i) => `<div class="small muted" style="flex:1;text-align:center;font-size:10px">${r.daily.length <= 12 || i % Math.ceil(r.daily.length / 10) === 0 ? esc(d.label) : ""}</div>`).join("")}</div>
+          <p class="small muted">العمليات في سجل الأمان: <b>${T.operations}</b> (الفترة السابقة: ${P.operations})</p></div>
+        <div class="card"><h3>${icon("book")} ما أُضيف إلى المكتبة حسب النوع</h3>${Object.keys(r.kinds).length ? bars(Object.entries(r.kinds).map(([k, v]) => ({ k, v })), "v", "k") : `<div class="empty">لا إضافات في هذه الفترة</div>`}
+          <p class="small muted mt">المكتبة كاملة: ${r.library.total} عنصرًا.</p></div>
+        <div class="card"><h3>${icon("users")} النشاط حسب المستخدم</h3>${r.by_user.length ? bars(r.by_user, "count", "user") : `<div class="empty">لا يوجد نشاط</div>`}</div>
+        <div class="card"><h3>${icon("bolt")} أكثر العمليات تكرارًا</h3>${r.top_actions.length ? bars(r.top_actions, "count", "action") : `<div class="empty">لا يوجد نشاط</div>`}</div>
+      </div>
+      ${r.recent.length ? `<div class="card mt"><h3>آخر ما أُضيف</h3><table class="grid-t"><thead><tr><th>العنوان</th><th>النوع</th><th>التاريخ</th></tr></thead><tbody>${r.recent.map(x => `<tr><td>${esc(x.title)}</td><td class="small">${esc(x.kind)}</td><td class="small">${fmtDate(x.created)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+      <p class="small muted mt">الأرقام محسوبة من سجلات هذا الجهاز فقط (المكتبة، النماذج، الإيجازات، المحادثات وسجل العمليات)، وتُقارن بالفترة السابقة المماثلة.</p>`;
+  };
+  const tabs = $$("#rp-per button");
+  tabs.forEach(b => b.onclick = () => {
+    tabs.forEach(x => x.classList.toggle("active", x === b)); period = b.dataset.p;
+    $("#rp-custom").classList.toggle("hidden", period !== "custom");
+    if (period !== "custom") load().catch(e => toast(e.message, "err"));
+  });
+  const today = new Date(), iso = d => d.toISOString().slice(0, 10);
+  $("#rp-b").value = iso(today); $("#rp-a").value = iso(new Date(today - 29 * 864e5));
+  $("#rp-show").onclick = () => load().catch(e => toast(e.message, "err"));
+  $("#rp-build").onclick = e => busy(e.currentTarget, async () => {
+    const body = { period }; if (period === "custom") { body.start = $("#rp-a").value; body.end = $("#rp-b").value; }
+    const r = await POST("/reports/build", body);
+    $("#rp-files").innerHTML = `<div class="grid g2">${Object.values(r.files).map(f => fileCard(f)).join("")}</div>`;
+    toast("أُنشئ التقرير", "ok");
+  });
+  tabs[0].click();
+};
+
 /* ------------------------------------------------------------ settings */
 VIEWS.settings = async view => {
   const [s, st] = await Promise.all([GET("/settings"), GET("/status")]);
@@ -1643,9 +1800,35 @@ VIEWS.settings = async view => {
       <p class="small muted">تُستبدل بيانات هذا الجهاز بمحتوى النسخة عند إعادة التشغيل، وتُحفظ بياناتك الحالية تلقائيًا في مجلد <code>before-restore</code> داخل مجلد البيانات.</p>
       <div class="grid g2"><label class="f">كلمة مرور النسخة (إن كانت محمية)<input class="in" type="password" id="rs-pw" autocomplete="off"></label></div>
       <div class="row mt"><input type="file" id="rs-file" accept=".zip,.aik3backup" hidden><button class="btn" id="rs-btn">${icon("folder")} اختيار ملف النسخة واستعادتها</button></div><div id="rs-out" class="small mt"></div></div>
+    <div class="card" id="tk-card"><h3>${icon("drive")} حزمة النقل — ملف واحد لأي جهاز</h3>
+      <p class="small muted">تجمع البرنامج كاملًا مع بياناتك (مشفرة) في ملف واحد. انقله بفلاشة إلى الجهاز الجديد، فك ضغطه، وشغّل <b>AIK3.exe</b> — دون تثبيت. عند أول تشغيل يطلب كلمة مرور الحزمة ويستعيد كل بياناتك.</p>
+      <div class="grid g2"><label class="f">كلمة مرور الحزمة (8 أحرف فأكثر)<input class="in" type="password" id="tk-pw" autocomplete="new-password"></label>
+        <label class="f">تأكيد كلمة المرور<input class="in" type="password" id="tk-pw2" autocomplete="new-password"></label></div>
+      <div class="row mt"><button class="btn primary" id="tk-go">${icon("drive")} إنشاء حزمة النقل</button><span class="small muted" id="tk-note"></span></div>
+      <div id="tk-out" class="mt small"></div></div>
     <div class="card"><h3>${icon("gear")} حول التطبيق</h3><div class="row"><img src="/static/logo.png" style="width:56px;height:56px"><div><b>ك3 — المساعد الذكي والمكتبة</b><div class="small muted">الإصدار ${esc(window.AIK3.version)} (نسخة تجريبية)</div></div></div>
       <p class="small"><b>${esc(st.copyright || "© 2026 ناصر مشيخي — جميع الحقوق محفوظة")}</b><br>يعمل محليًا بالكامل: لا تُرسل بياناتك لأي جهة. جدار ويندوز يمنع المحرك من الاتصال بالإنترنت.</p>
       <div class="row"><label class="f">المظهر<select class="in" data-s="theme"><option value="auto">تلقائي</option><option value="light">فاتح</option><option value="dark">داكن</option></select></label><span class="spacer"></span><button class="btn danger" id="quit">إغلاق التطبيق</button></div></div></div>`));
+  // ---- transfer kit
+  const tkPoll = async () => {
+    const t = await GET("/transfer/status").catch(() => null); if (!t || !$("#tk-out")) return;
+    $("#tk-note").textContent = t.program_available ? "" : "(تشغيل تطويري: ستُنشأ حزمة بيانات فقط)";
+    if (t.running) {
+      const pct = t.total ? Math.round(100 * t.done / t.total) : 0;
+      $("#tk-out").innerHTML = `<div class="row"><span class="spin"></span> ${esc(t.stage)} ${t.total ? pct + "%" : ""}</div><div class="bar mt"><i style="width:${pct}%"></i></div>`;
+      setTimeout(tkPoll, 1000);
+    } else if (t.error) $("#tk-out").innerHTML = `<span style="color:#b00020">${esc(t.error)}</span>`;
+    else if (t.result) $("#tk-out").innerHTML = fileCard({ path: t.result.path, name: t.result.name, url: `/files?t=${TOKEN}&path=${encodeURIComponent(t.result.path)}`, ext: "" }) + `<p class="small">الحجم: ${fmtSize(t.result.size)}. ${t.result.program ? "انسخ هذا الملف إلى الجهاز الجديد وفك ضغطه ثم شغّل AIK3.exe." : "استعِدها من «استعادة نسخة احتياطية» على الجهاز الآخر."} احفظ كلمة المرور في مكان آمن؛ لا يمكن استرجاع البيانات بدونها.</p>`;
+  };
+  if ($("#tk-go")) {
+    $("#tk-go").onclick = e => busy(e.currentTarget, async () => {
+      const pw = $("#tk-pw").value;
+      if (pw !== $("#tk-pw2").value) throw new Error("كلمتا المرور غير متطابقتين.");
+      await POST("/transfer/kit", { password: pw, program: true }); tkPoll();
+    });
+    if (st.role && st.role !== "admin") $("#tk-card").innerHTML = `<h3>${icon("drive")} حزمة النقل</h3><p class="small muted">متاحة للمسؤول فقط.</p>`;
+    else tkPoll();
+  }
   $("[data-s=theme]").value = s.theme || "auto";
   $("[data-s=correspondence_style]").value = s.correspondence_style || "civil";
   $("[data-s=classification]").value = s.classification || "عادي";

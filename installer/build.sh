@@ -9,6 +9,7 @@
 #   MODEL      the .gguf model to bundle
 #   WHISPER    folder with whisper-cli.exe / whisper-cli-avx.exe (offline speech recognition)
 #   WHISPER_MODEL  the whisper ggml model to bundle
+#   TESSERACT  folder with tesseract.exe, its DLLs and tessdata/ (ara, eng, osd) — offline text recognition
 #   OUT        output folder
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -20,6 +21,7 @@ MINGW_DLLS="${MINGW_DLLS:-}"   # engines are linked statically; extra runtime DL
 MODEL="${MODEL:-/home/user/aik3-build/model/Qwen3.5-2B-Q4_K_M.gguf}"
 WHISPER="${WHISPER:-/home/user/aik3-build/whisper-bin/bin}"
 WHISPER_MODEL="${WHISPER_MODEL:-/home/user/aik3-build/whisper-model/ggml-small-q5_1.bin}"
+TESSERACT="${TESSERACT:-/home/user/aik3-build/tesseract}"
 OUT="${OUT:-/home/user/aik3-build/out}"
 VERSION="$(python3 -c "import sys; sys.path.insert(0,'$ROOT/app'); from aik3.config import VERSION; print(VERSION)")"
 STAGE="$OUT/stage"
@@ -61,6 +63,18 @@ for d in "$ENGINE"/*.dll $MINGW_DLLS; do [ -e "$d" ] && cp "$d" "$STAGE/runtime/
 
 echo "== Speech recognition"
 cp "$WHISPER"/whisper-cli.exe "$WHISPER"/whisper-cli-avx.exe "$STAGE/runtime/whisper/"
+
+echo "== Text recognition (Tesseract)"
+if [ -e "$TESSERACT/tesseract.exe" ]; then
+  mkdir -p "$STAGE/runtime/tesseract/tessdata"
+  cp "$TESSERACT"/tesseract.exe "$TESSERACT"/*.dll "$STAGE/runtime/tesseract/"
+  for l in ara eng osd; do cp "$TESSERACT/tessdata/$l.traineddata" "$STAGE/runtime/tesseract/tessdata/"; done
+  [ -d "$TESSERACT/tessdata/configs" ] && cp -r "$TESSERACT/tessdata/configs" "$STAGE/runtime/tesseract/tessdata/"
+  [ -e "$TESSERACT/LICENSE" ] && cp "$TESSERACT/LICENSE" "$STAGE/runtime/tesseract/" || true
+else
+  [ -n "${REQUIRE_TESSERACT:-}" ] && { echo "tesseract missing in $TESSERACT"; exit 1; }
+  echo "   (not bundled: $TESSERACT/tesseract.exe not found — Windows OCR only)"
+fi
 
 echo "== Launcher (AIK3.exe)"
 printf '1 ICON "%s"\n' "$ROOT/app/web/aik3.ico" > "$OUT/launcher.rc"
