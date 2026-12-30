@@ -25,6 +25,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
+      - uses: actions/checkout@v4
       - name: Collect Tesseract
         shell: pwsh
         run: |
@@ -48,11 +49,19 @@ jobs:
           $fmt = New-Object Drawing.StringFormat ([Drawing.StringFormatFlags]::DirectionRightToLeft)
           $g.DrawString('الموضوع: طلب صرف مستحقات مالية', (New-Object Drawing.Font 'Arial', 28), [Drawing.Brushes]::Black, (New-Object Drawing.RectangleF 10, 40, 880, 80), $fmt)
           $bmp.Save("$PWD\t.png"); $g.Dispose(); $bmp.Dispose()
-          & .\tess\tesseract.exe t.png fast -l ara --tessdata-dir tess\tessdata
-          & .\tess\tesseract.exe t.png best -l ara --tessdata-dir best
-          $fast = (Get-Content -Encoding utf8 fast.txt -Raw).Trim(); $bst = (Get-Content -Encoding utf8 best.txt -Raw).Trim()
-          "fast: {0} chars, best: {1} chars" -f $fast.Length, $bst.Length
-          if (-not $fast.Contains('مستحقات')) { throw "Arabic OCR check failed: [$fast]" }
+          $ok = $false
+          foreach ($img in 't.png', 'tests\ocr_sample.png') {
+            foreach ($m in @(@('fast', 'tess\tessdata'), @('best', 'best'))) {
+              foreach ($psm in 3, 6) {
+                & .\tess\tesseract.exe $img out -l ara --psm $psm --tessdata-dir $m[1] 2>$null
+                $t = "" + (Get-Content -Encoding utf8 out.txt -Raw)
+                $t = $t.Trim() -replace '\s+', ' '
+                "{0} {1} psm{2}: [{3}]" -f $img, $m[0], $psm, $t
+                if ($img -like 'tests*' -and $m[0] -eq 'fast' -and $psm -eq 3 -and $t.Contains('مستحقات')) { $ok = $true }
+              }
+            }
+          }
+          if (-not $ok) { throw "Arabic OCR check failed on tests\ocr_sample.png" }
           "{0:N1} MB" -f ((Get-ChildItem -Recurse tess | Measure-Object Length -Sum).Sum / 1MB)
       - uses: actions/upload-artifact@v4
         with:
